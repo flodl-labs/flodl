@@ -75,6 +75,23 @@ unaffected.
 | `graph::Profile` | `source: ProfileSource` | Says which clock produced the numbers (`GpuEvents` / `HostWallClock`). |
 | `monitor::TimelineBroadcast` | `rank_samples` | Remote hosts' samples now ride the broadcast. |
 
+### `Device` gained `MPS`
+
+`Device` is no longer `{CPU, CUDA}`. Exhaustive `match`es on `Device`
+need an arm for `Device::MPS` (the Apple Silicon GPU; one device, index
+0, displayed as `mps`). The FFI device type gained `FLODL_MPS = 2`.
+
+Two questions used to share `is_cuda()`:
+
+| Question | Method | MPS |
+|---|---|---|
+| A CUDA runtime exists (streams, events, VRAM probes, pinned staging) | `is_cuda()` | no |
+| Data must leave the host | `is_accelerator()` | yes |
+
+There is no `mps` Cargo feature. `mps_available()` is the runtime
+query, and creating a `Device::MPS` tensor on a host with no MPS backend
+fails inside libtorch.
+
 ### The convergence guards are named for what they measure
 
 `TrendGuard` → `LevelGuard` (watches the divergence **level**) and

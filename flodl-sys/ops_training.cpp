@@ -265,6 +265,7 @@ struct FlodlAutocastGuard {
 
 static c10::DeviceType to_device_type_enum(int device_type) {
     if (device_type == FLODL_CUDA) return c10::DeviceType::CUDA;
+    if (device_type == FLODL_MPS) return c10::DeviceType::MPS;
     return c10::DeviceType::CPU;
 }
 
@@ -1031,7 +1032,20 @@ extern "C" char* flodl_amp_unscale_grads(FlodlTensor* params, int count,
         auto opts = at::TensorOptions().dtype(at::kFloat).device(grads[0].device());
         auto found_inf = torch::zeros({1}, opts);
         auto inv = torch::full({1}, inv_scale, opts);
-        at::_amp_foreach_non_finite_check_and_unscale_(grads, found_inf, inv);
+        if (grads[0].is_cpu() || grads[0].is_cuda()) {
+            at::_amp_foreach_non_finite_check_and_unscale_(grads, found_inf, inv);
+        } else {
+            // The fused kernel is registered for CPU and CUDA only. Any
+            // other backend (MPS) gets the same result from ordinary
+            // ops: the check accumulates on the device, so the step
+            // still has one host read.
+            auto bad = torch::zeros({1}, opts.dtype(at::kBool));
+            for (auto& g : grads) {
+                bad = bad.logical_or(torch::isfinite(g).logical_not().any());
+                g.mul_(inv.to(g.dtype()));
+            }
+            found_inf = bad.to(at::kFloat);
+        }
         // The one host read of the step: the caller has to know whether
         // to apply the update.
         *found_inf_out = found_inf.item<float>() != 0.0f ? 1 : 0;

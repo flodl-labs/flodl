@@ -324,13 +324,29 @@ pub fn gpu_devices() -> Vec<DeviceInfo> {
         .collect()
 }
 
-/// Probe whether a CUDA device can execute compute kernels under the
-/// current libtorch build. Returns `Ok(())` if the device works, or an
-/// error describing why it cannot (e.g. missing kernel image for sm_61).
+/// Probe whether a device can execute compute kernels under the current
+/// libtorch build. Returns `Ok(())` if the device works, or an error
+/// describing why it cannot (e.g. missing kernel image for sm_61, or no
+/// MPS backend).
 pub fn probe_device(device: Device) -> Result<()> {
     let idx = match device {
         Device::CUDA(i) => i,
         Device::CPU => return Ok(()),
+        Device::MPS => {
+            if !super::mps_available() {
+                return Err(TensorError::new(
+                    "MPS is not available: this libtorch has no MPS backend, \
+                     or the host has no Metal device",
+                ));
+            }
+            let opts = TensorOptions {
+                dtype: DType::Float32,
+                device,
+            };
+            let t = Tensor::zeros(&[1], opts)?;
+            let _ = t.add(&t)?;
+            return Ok(());
+        }
     };
     let opts = TensorOptions {
         dtype: DType::Float32,
