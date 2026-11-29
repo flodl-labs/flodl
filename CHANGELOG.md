@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
 > Upgrading from 0.8.0? Most of this release is additive. What can stop
 > a build: exhaustive `match`es on `Device` (it gained `MPS`), struct
 > literals of the trainer's config structs (new fields), and

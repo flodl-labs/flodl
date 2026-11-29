@@ -675,7 +675,8 @@ code for every op, module, and pattern.
 
 Same CUDA kernels as PyTorch - the difference comes from what happens
 *between* kernel launches. Ten models, ten interleaved rounds, locked GPU
-clocks (RTX 5060 Ti, v0.3.0 vs PyTorch 2.10.0):
+clocks (RTX 5060 Ti, v0.3.0 vs PyTorch 2.10.0; a fresh run on 0.9.0
+follows the release):
 
 | Model | PyTorch | flodl | Delta |
 |---|---:|---:|---:|
