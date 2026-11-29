@@ -17,6 +17,34 @@ use crate::nn::parameter::Parameter;
 
 use super::{GroupMeta, Optimizer, Stateful};
 
+/// Which GPU kernels an [`Adam`] or [`AdamW`] step runs on.
+///
+/// libtorch offers two: one fused kernel that updates every tensor in a
+/// single pass, and a handful of multi-tensor ("foreach") kernels that each
+/// do one cheap operation. Neither wins everywhere. The fused kernel is the
+/// fastest on very large parameter sets and on many tiny tensors, but it
+/// has a fixed cost as soon as one tensor reaches 65,536 elements; the
+/// foreach kernels are several times faster on a few mid-sized tensors and
+/// about twice as slow on very large sets.
+///
+/// PyTorch exposes the same choice as `fused=` and `foreach=`. It is not
+/// part of the saved state, and it never changes the result beyond float
+/// rounding: the two paths compute the same update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdamKernel {
+    /// Route each tensor to the kernel that suits it, by size. On a GPU,
+    /// tensors of 65,536 elements or more go to the foreach kernels while
+    /// their total stays under 3.5M elements, and to the fused kernel
+    /// beyond; the thresholds were measured on an RTX 5060 Ti. Off the GPU
+    /// this is [`AdamKernel::Fused`].
+    #[default]
+    Auto,
+    /// Always the single fused kernel.
+    Fused,
+    /// Always the foreach kernels.
+    Foreach,
+}
+
 /// Adam optimizer with bias correction (Kingma & Ba, 2014).
 ///
 /// Maintains per-parameter first and second moment estimates with
@@ -40,6 +68,7 @@ pub struct Adam {
     /// Per-param step counts, incremented only when the param has a grad.
     steps: Vec<i64>,
     groups: Vec<GroupMeta>,
+    kernel: AdamKernel,
 }
 
 impl Adam {
@@ -56,6 +85,7 @@ impl Adam {
             v: vec![None; n],
             steps: vec![0; n],
             groups: vec![],
+            kernel: AdamKernel::Auto,
         }
     }
 
@@ -66,7 +96,14 @@ impl Adam {
             beta2: 0.999,
             eps: 1e-8,
             groups: vec![],
+            kernel: AdamKernel::Auto,
         }
+    }
+
+    /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
+    pub fn kernel(mut self, kernel: AdamKernel) -> Self {
+        self.kernel = kernel;
+        self
     }
 
     /// Current learning rate (base LR, or first group's LR).
@@ -81,6 +118,7 @@ pub struct AdamBuilder {
     beta2: f64,
     eps: f64,
     groups: Vec<(Vec<Variable>, f64)>,
+    kernel: AdamKernel,
 }
 
 impl AdamBuilder {
@@ -94,6 +132,12 @@ impl AdamBuilder {
     /// Set epsilon for numerical stability (default: 1e-8).
     pub fn eps(mut self, eps: f64) -> Self {
         self.eps = eps;
+        self
+    }
+
+    /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
+    pub fn kernel(mut self, kernel: AdamKernel) -> Self {
+        self.kernel = kernel;
         self
     }
 
@@ -131,6 +175,7 @@ impl AdamBuilder {
             v: vec![None; n],
             steps: vec![0; n],
             groups,
+            kernel: self.kernel,
         }
     }
 }
@@ -184,70 +229,147 @@ impl Adam {
     /// decay shrinks the weights directly; Adam's own kernel folds a decay
     /// into the gradient, and with none skips the term.
     fn adam_update(&mut self, weight_decay: f64, decoupled: bool) -> Result<()> {
+        use crate::tensor::{Device, Tensor};
+
+        let kernel = self.kernel;
+        let (b1, b2, eps) = (self.beta1, self.beta2, self.eps);
         no_grad(|| {
-            // Determine effective groups (single group if none configured)
-            let effective_groups: Vec<(f64, std::ops::Range<usize>)> = if self.groups.is_empty() {
-                vec![(self.lr, 0..self.params.len())]
-            } else {
-                self.groups
-                    .iter()
-                    .map(|g| (g.lr, g.range.clone()))
-                    .collect()
-            };
-
-            for (lr, range) in &effective_groups {
-                let mut p_tensors = Vec::new();
-                let mut g_tensors = Vec::new();
-                let mut m_tensors = Vec::new();
-                let mut v_tensors = Vec::new();
-                let mut step_vals = Vec::new();
-
-                for i in range.clone() {
-                    if let Some(grad) = self.params[i].grad() {
-                        // Lazy-init moment buffers as zeros on first step
-                        if self.m[i].is_none() {
-                            self.m[i] = Some(crate::tensor::Tensor::zeros_like(&grad)?);
-                        }
-                        if self.v[i].is_none() {
-                            self.v[i] = Some(crate::tensor::Tensor::zeros_like(&grad)?);
-                        }
-                        // Per-param step: a param unfrozen at global step N
-                        // bias-corrects from its own first step.
-                        self.steps[i] += 1;
-
-                        p_tensors.push(self.params[i].data());
-                        g_tensors.push(grad);
-                        m_tensors.push(self.m[i].as_ref().unwrap().clone());
-                        v_tensors.push(self.v[i].as_ref().unwrap().clone());
-                        step_vals.push(self.steps[i]);
-                    }
+            for (range, lr) in super::lr_spans(&self.groups, self.params.len(), self.lr) {
+                let (idx, data, grads) = super::with_grads(&self.params, range)?;
+                if idx.is_empty() {
+                    continue;
                 }
+                let m = super::state_list(&mut self.m, &idx, &grads)?;
+                let v = super::state_list(&mut self.v, &idx, &grads)?;
 
-                if !p_tensors.is_empty() {
-                    // Single fused kernel for all params in this group
-                    let fused = if decoupled {
-                        crate::tensor::Tensor::fused_adamw_
+                let all: Vec<usize> = (0..idx.len()).collect();
+                let (fused, foreach) = match kernel {
+                    AdamKernel::Fused => (all, Vec::new()),
+                    AdamKernel::Foreach => (Vec::new(), all),
+                    AdamKernel::Auto if matches!(data[0].device(), Device::CUDA(_)) => {
+                        let sizes: Vec<i64> = data.iter().map(Tensor::numel).collect();
+                        split_by_kernel(&sizes)
+                    }
+                    AdamKernel::Auto => (all, Vec::new()),
+                };
+
+                if !fused.is_empty() {
+                    let steps: Vec<i64> = fused
+                        .iter()
+                        .map(|&k| {
+                            self.steps[idx[k]] += 1;
+                            self.steps[idx[k]]
+                        })
+                        .collect();
+                    let fused_step = if decoupled {
+                        Tensor::fused_adamw_
                     } else {
-                        crate::tensor::Tensor::fused_adam_
+                        Tensor::fused_adam_
                     };
-                    fused(
-                        &p_tensors,
-                        &g_tensors,
-                        &m_tensors,
-                        &v_tensors,
-                        *lr,
-                        self.beta1,
-                        self.beta2,
-                        self.eps,
+                    fused_step(
+                        &super::pick(&data, &fused),
+                        &super::pick(&grads, &fused),
+                        &super::pick(&m, &fused),
+                        &super::pick(&v, &fused),
+                        lr,
+                        b1,
+                        b2,
+                        eps,
                         weight_decay,
-                        &step_vals,
+                        &steps,
                         None,
                         None,
                     )?;
                 }
+
+                if !foreach.is_empty() {
+                    let (p, g, m, v) = (
+                        super::pick(&data, &foreach),
+                        super::pick(&grads, &foreach),
+                        super::pick(&m, &foreach),
+                        super::pick(&v, &foreach),
+                    );
+                    let g = if weight_decay > 0.0 && decoupled {
+                        Tensor::foreach_mul_scalar_(&p, 1.0 - lr * weight_decay)?;
+                        g
+                    } else if weight_decay > 0.0 {
+                        std::borrow::Cow::Owned(Tensor::foreach_add_list(&g, &p, weight_decay)?)
+                    } else {
+                        g
+                    };
+                    Tensor::foreach_lerp_scalar_(&m, &g, 1.0 - b1)?;
+                    Tensor::foreach_mul_scalar_(&v, b2)?;
+                    Tensor::foreach_addcmul_(&v, &g, &g, 1.0 - b2)?;
+
+                    let sub: Vec<usize> = foreach.iter().map(|&k| idx[k]).collect();
+                    for (t, at) in super::advance_steps(&mut self.steps, &sub) {
+                        let t = t as f64;
+                        // p -= lr / bc1 * m / (sqrt(v) / sqrt(bc2) + eps), with
+                        // sqrt(bc2) moved into the scalars: one pass fewer.
+                        let bc2_sqrt = (1.0 - b2.powf(t)).sqrt();
+                        let denom = Tensor::foreach_sqrt(&super::pick(&v, &at))?;
+                        Tensor::foreach_add_scalar_(&denom, eps * bc2_sqrt)?;
+                        Tensor::foreach_addcdiv_(
+                            &super::pick(&p, &at),
+                            &super::pick(&m, &at),
+                            &denom,
+                            -lr * bc2_sqrt / (1.0 - b1.powf(t)),
+                        )?;
+                    }
+                }
             }
             Ok(())
         })
+    }
+}
+
+/// [`AdamKernel::Auto`] on a GPU: which tensors, given their element counts,
+/// go to the fused kernel and which to the foreach kernels.
+///
+/// The fused kernel walks a tensor in chunks of `CHUNK` elements, each
+/// thread looping over its share of a chunk, so its cost has a floor as soon
+/// as one tensor fills a chunk and is flat below that. The foreach kernels
+/// have no such floor, but they make several passes over the data, which
+/// costs about twice as much once the set is large, and they pay a host
+/// cost per tensor. Hence:
+///
+/// - large tensors (a chunk or more) totalling over `FOREACH_MAX_ELEMENTS`:
+///   everything fused;
+/// - otherwise the large tensors go foreach. The small ones ride along while
+///   their per-tensor host cost stays hidden under the large tensors' GPU
+///   time, which grows with their size past `FLAT_ELEMENTS`; beyond that
+///   count the small ones take the fused kernel on their own;
+/// - no large tensor: foreach for a few tensors, fused for many.
+///
+/// Every threshold was measured on an RTX 5060 Ti.
+fn split_by_kernel(sizes: &[i64]) -> (Vec<usize>, Vec<usize>) {
+    const CHUNK: i64 = 65_536;
+    const FOREACH_MAX_ELEMENTS: i64 = 3_500_000;
+    const FLAT_ELEMENTS: i64 = 1_000_000;
+    const RIDE_ALONG: i64 = 56;
+    const ELEMENTS_PER_RIDER: i64 = 15_000;
+    const FEW: usize = 12;
+
+    let all = || (0..sizes.len()).collect::<Vec<usize>>();
+    let (large, small): (Vec<usize>, Vec<usize>) =
+        (0..sizes.len()).partition(|&k| sizes[k] >= CHUNK);
+    let large_elements: i64 = large.iter().map(|&k| sizes[k]).sum();
+
+    if large_elements > FOREACH_MAX_ELEMENTS {
+        return (all(), Vec::new());
+    }
+    if large.is_empty() {
+        return if small.len() <= FEW {
+            (Vec::new(), all())
+        } else {
+            (all(), Vec::new())
+        };
+    }
+    let riders = RIDE_ALONG + (large_elements - FLAT_ELEMENTS).max(0) / ELEMENTS_PER_RIDER;
+    if small.len() as i64 <= riders {
+        (Vec::new(), all())
+    } else {
+        (small, large)
     }
 }
 
@@ -315,6 +437,12 @@ impl AdamW {
         }
     }
 
+    /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
+    pub fn kernel(mut self, kernel: AdamKernel) -> Self {
+        self.adam.kernel = kernel;
+        self
+    }
+
     /// Create a builder for AdamW with per-group learning rates.
     pub fn with_groups(weight_decay: f64) -> AdamWBuilder {
         AdamWBuilder {
@@ -323,6 +451,7 @@ impl AdamW {
             eps: 1e-8,
             weight_decay,
             groups: vec![],
+            kernel: AdamKernel::Auto,
         }
     }
 
@@ -339,6 +468,7 @@ pub struct AdamWBuilder {
     eps: f64,
     weight_decay: f64,
     groups: Vec<(Vec<Variable>, f64)>,
+    kernel: AdamKernel,
 }
 
 impl AdamWBuilder {
@@ -352,6 +482,12 @@ impl AdamWBuilder {
     /// Set epsilon for numerical stability (default: 1e-8).
     pub fn eps(mut self, eps: f64) -> Self {
         self.eps = eps;
+        self
+    }
+
+    /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
+    pub fn kernel(mut self, kernel: AdamKernel) -> Self {
+        self.kernel = kernel;
         self
     }
 
@@ -390,6 +526,7 @@ impl AdamWBuilder {
                 v: vec![None; n],
                 steps: vec![0; n],
                 groups,
+                kernel: self.kernel,
             },
             weight_decay: self.weight_decay,
         }
@@ -1182,5 +1319,110 @@ mod tests {
             "no output file on rejection"
         );
         let _ = std::fs::remove_file(&src);
+    }
+
+    /// Values and gradients that depend only on position, so every run of
+    /// a kernel starts from the same state.
+    fn ramp(shape: &[i64], scale: f32) -> Tensor {
+        let n: i64 = shape.iter().product();
+        let data: Vec<f32> = (0..n).map(|i| ((i % 97) as f32 - 48.0) * scale).collect();
+        Tensor::from_f32(&data, shape, crate::tensor::test_device()).unwrap()
+    }
+
+    /// Five steps under `kernel`: two learning-rate groups, one tensor a
+    /// chunk or more in size, and one parameter that gets its first gradient
+    /// at the third step, so it bias-corrects from its own count. `riders`
+    /// adds that many small tensors: enough of them and `Auto` on a GPU
+    /// sends the small ones to the fused kernel and the large one to the
+    /// foreach kernels within the same step.
+    fn run_kernel(kernel: AdamKernel, weight_decay: Option<f64>, riders: usize) -> Vec<Vec<f32>> {
+        let mut shapes: Vec<&[i64]> = vec![&[3, 2], &[300, 300], &[7], &[5]];
+        shapes.extend(std::iter::repeat_n(&[4i64][..], riders));
+        let params: Vec<Parameter> = shapes
+            .iter()
+            .map(|s| Parameter::new(ramp(s, 0.01), "p"))
+            .collect();
+        let mut step: Box<dyn FnMut()> = match weight_decay {
+            Some(wd) => {
+                let mut opt = AdamW::with_groups(wd)
+                    .kernel(kernel)
+                    .group(&params[..2], 1e-2)
+                    .group(&params[2..], 3e-2)
+                    .build();
+                Box::new(move || opt.step().unwrap())
+            }
+            None => {
+                let mut opt = Adam::with_groups()
+                    .kernel(kernel)
+                    .group(&params[..2], 1e-2)
+                    .group(&params[2..], 3e-2)
+                    .build();
+                Box::new(move || opt.step().unwrap())
+            }
+        };
+        for t in 0..5 {
+            for (k, p) in params.iter().enumerate() {
+                if k == 3 && t < 2 {
+                    continue;
+                }
+                p.variable.set_grad(ramp(shapes[k], 0.003 * (t + 1) as f32));
+            }
+            step();
+        }
+        params
+            .iter()
+            .map(|p| p.variable.data().to_f32_vec().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn every_kernel_computes_the_same_update() {
+        for (weight_decay, riders) in [(None, 0), (Some(0.1), 0), (None, 80), (Some(0.1), 80)] {
+            let fused = run_kernel(AdamKernel::Fused, weight_decay, riders);
+            for kernel in [AdamKernel::Foreach, AdamKernel::Auto] {
+                let other = run_kernel(kernel, weight_decay, riders);
+                for (k, (a, b)) in fused.iter().zip(&other).enumerate() {
+                    let worst = a
+                        .iter()
+                        .zip(b)
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    assert!(
+                        worst < 1e-5,
+                        "{kernel:?} (decay {weight_decay:?}, {riders} riders) differs from Fused on param {k} by {worst}"
+                    );
+                }
+            }
+        }
+        // The steps moved the parameters at all.
+        let moved = run_kernel(AdamKernel::Foreach, None, 0);
+        let start = ramp(&[3, 2], 0.01).to_f32_vec().unwrap();
+        assert_ne!(moved[0], start);
+    }
+
+    #[test]
+    fn the_split_follows_the_shape_of_the_parameter_set() {
+        let n = |sizes: &[i64]| {
+            let (fused, foreach) = split_by_kernel(sizes);
+            (fused.len(), foreach.len())
+        };
+        let with_small = |large: &[i64], small: usize| {
+            let mut v = large.to_vec();
+            v.extend(std::iter::repeat_n(512, small));
+            v
+        };
+        // Small tensors only: foreach for a few, fused for many.
+        assert_eq!(n(&[4096; 4]), (0, 4));
+        assert_eq!(n(&[4096; 16]), (16, 0));
+        // A few chunk-sized tensors: foreach, their small ones riding along.
+        assert_eq!(n(&with_small(&[262_144; 10], 28)), (0, 38));
+        // More riders are carried as the large tensors grow.
+        assert_eq!(n(&with_small(&[262_144; 10], 128)), (0, 138));
+        // Too many small ones for one large tensor: they take the fused kernel.
+        let (fused, foreach) = split_by_kernel(&with_small(&[262_144], 65));
+        assert_eq!(foreach, vec![0]);
+        assert_eq!(fused, (1..66).collect::<Vec<usize>>());
+        // A large set stays fused, small tensors included.
+        assert_eq!(n(&with_small(&[1_048_576; 16], 8)), (24, 0));
     }
 }

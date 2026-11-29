@@ -17,7 +17,7 @@ mod rmsprop;
 mod sgd;
 
 pub use adagrad::{Adagrad, AdagradBuilder};
-pub use adam::{Adam, AdamBuilder, AdamW, AdamWBuilder};
+pub use adam::{Adam, AdamBuilder, AdamKernel, AdamW, AdamWBuilder};
 pub use nadam::NAdam;
 pub use radam::RAdam;
 pub use rmsprop::{RMSprop, RMSpropBuilder};
