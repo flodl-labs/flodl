@@ -136,8 +136,8 @@ fn sync_params(dst: &mut GpuWorker<Linear>, src: &mut GpuWorker<Linear>) {
 fn single_host_worker_trains_and_finishes() {
     let total = 16; // 4 batches/epoch at batch_size 4
     let epochs = 2;
-    let (w, _ch) = make_det_worker(total);
-    let mut coop = Worker::single(w, epochs, total, 0, None, None);
+    let (w, ch) = make_det_worker(total);
+    let mut coop = Worker::single(w, ch.metrics_rx, epochs, total, 0, None, None);
 
     let mut steps = 0usize;
     while let Some(_plan) = coop.next_plan().unwrap() {
@@ -158,8 +158,8 @@ fn single_host_worker_trains_and_finishes() {
 
 #[test]
 fn worker_next_plan_stops_after_num_epochs() {
-    let (w, _ch) = make_det_worker(16);
-    let mut coop = Worker::single(w, 3, 16, 0, None, None);
+    let (w, ch) = make_det_worker(16);
+    let mut coop = Worker::single(w, ch.metrics_rx, 3, 16, 0, None, None);
     assert!(coop.next_plan().unwrap().is_some());
     assert!(coop.next_plan().unwrap().is_some());
     assert!(coop.next_plan().unwrap().is_some());
@@ -169,8 +169,8 @@ fn worker_next_plan_stops_after_num_epochs() {
 
 #[test]
 fn worker_step_without_batch_errs() {
-    let (w, _ch) = make_det_worker(16);
-    let mut coop = Worker::single(w, 1, 16, 0, None, None);
+    let (w, ch) = make_det_worker(16);
+    let mut coop = Worker::single(w, ch.metrics_rx, 1, 16, 0, None, None);
     // A dummy loss Variable; step should reject before touching it because no
     // batch is in flight.
     let opts = test_opts();
@@ -190,7 +190,7 @@ fn worker_sync_now_drains_reduce_in_step() {
     // inside step(), not decided by the Worker.
     let total = 16;
     let (w, ch) = make_det_worker(total);
-    let mut coop = Worker::single(w, 1, total, 0, None, None);
+    let mut coop = Worker::single(w, ch.metrics_rx, 1, total, 0, None, None);
 
     // Advance into the epoch and run one batch's forward/backward.
     assert!(coop.next_plan().unwrap().is_some());
@@ -420,8 +420,8 @@ fn cooperative_worker_matches_managed_run_epoch_plan() {
     let total = 16;
     let epochs = 3;
 
-    let (mut managed, _cm) = make_det_worker(total);
-    let (mut coop_w, _cc) = make_det_worker(total);
+    let (mut managed, cm) = make_det_worker(total);
+    let (mut coop_w, cc) = make_det_worker(total);
     // Identical starting params.
     sync_params(&mut coop_w, &mut managed);
 
@@ -438,15 +438,38 @@ fn cooperative_worker_matches_managed_run_epoch_plan() {
     let managed_snap = managed.snapshot_params();
 
     // Cooperative: user owns the loop.
-    let mut coop = Worker::single(coop_w, epochs, total, 0, None, None);
-    while let Some(_plan) = coop.next_plan().unwrap() {
+    let mut coop = Worker::single(coop_w, cc.metrics_rx, epochs, total, 0, None, None);
+    assert!(coop.epoch_metrics().is_none(), "no epoch has closed yet");
+    let mut coop_metrics = Vec::new();
+    while let Some(plan) = coop.next_plan().unwrap() {
         while let Some(batch) = coop.next_batch().unwrap() {
             let loss = mse_train(coop.model(), &batch).unwrap();
             loss.backward().unwrap();
             coop.step(&loss).unwrap();
         }
+        // The epoch's metrics are there as soon as its last batch is stepped.
+        let polled = coop.poll_metrics();
+        assert_eq!(polled.len(), 1, "one entry per epoch");
+        assert_eq!(polled[0].epoch, plan.epoch);
+        assert_eq!(coop.epoch_metrics().map(|m| m.epoch), Some(plan.epoch));
+        coop_metrics.extend(polled);
     }
+    assert!(coop.poll_metrics().is_empty(), "nothing is delivered twice");
     let coop_state = coop.finish().unwrap();
+
+    // A single-device loop sees the epoch series the managed worker
+    // reports: the same loss, over the same samples, in the cluster shape
+    // with one rank.
+    let managed_reports: Vec<_> = cm.metrics_rx.try_iter().collect();
+    assert_eq!(managed_reports.len(), epochs);
+    for (m, c) in managed_reports.iter().zip(&coop_metrics) {
+        assert_eq!(m.epoch, c.epoch);
+        assert!(c.avg_loss > 0.0 && (m.avg_loss - c.avg_loss).abs() < 1e-6);
+        assert_eq!(c.per_rank_loss, vec![Some(c.avg_loss)]);
+        assert_eq!(c.per_rank_samples, vec![total]);
+        assert_eq!(c.per_rank_batch_share, vec![1.0]);
+        assert!(c.epoch_ms > 0.0);
+    }
 
     assert_eq!(managed_snap.params.len(), coop_state.params.len());
     for (i, (m, c)) in managed_snap

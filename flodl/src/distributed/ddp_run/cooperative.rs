@@ -38,7 +38,7 @@ use crate::tensor::cuda_stream::StreamGuard;
 use crate::tensor::{Device, Result, Tensor, TensorError};
 
 use super::worker::{EpochState, GpuWorker};
-use super::{EpochMetrics, EpochPlan, TrainedState};
+use super::{EpochMetrics, EpochPlan, MetricsMsg, TrainedState};
 
 /// Outcome of a cooperative training [`Worker::step`].
 #[derive(Debug, Clone, Copy)]
@@ -85,12 +85,13 @@ pub struct Worker<M: Module> {
     /// Forensic context for the Drop guard: `Some` on a cluster rank, `None` on
     /// a single device (no peers to unblock, nothing to record).
     forensics: Option<RankForensics>,
-    /// Full per-epoch metrics stream, armed only on the cluster path. Fed by
-    /// the worker's `dispatch_control` (during `step` / `next_plan`) with every
-    /// coordinator-broadcast aggregated epoch — the same series the managed
+    /// Full per-epoch metrics stream, drained non-blocking via
+    /// [`Self::poll_metrics`]. On the cluster path the worker's
+    /// `dispatch_control` feeds it (during `step` / `next_plan`) with every
+    /// coordinator-broadcast aggregated epoch, the same series the managed
     /// [`DdpHandle::poll_metrics`](super::DdpHandle::poll_metrics) receives.
-    /// Drained non-blocking via [`Self::poll_metrics`]. `None` on the
-    /// single-device path (no coordinator aggregates).
+    /// On a single device the handle feeds it itself at each epoch end, from
+    /// the worker's own epoch report.
     metrics_rx: Option<std::sync::mpsc::Receiver<EpochMetrics>>,
     /// Controller-elected eval stream, armed only on the cluster path. Fed by
     /// the worker's `dispatch_control` with every `EvalBroadcast` frame — the
@@ -121,6 +122,10 @@ enum WorkerInner<M: Module> {
         /// epochs when that is set.
         save_path: Option<String>,
         checkpoint_every: Option<usize>,
+        /// The worker's epoch reports. No coordinator aggregates them
+        /// here, so the handle does, into `metrics_tx`.
+        reports: std::sync::mpsc::Receiver<MetricsMsg>,
+        metrics_tx: std::sync::mpsc::Sender<EpochMetrics>,
     },
     /// Coordinator-driven rank (multi-GPU / cluster). The `ClusterWorker` owns
     /// the bridge threads; the plan cursor (`wait_for_epoch_plan` +
@@ -132,15 +137,19 @@ enum WorkerInner<M: Module> {
 impl<M: Module + 'static> Worker<M> {
     /// Wrap a bare [`GpuWorker`] as a single-device cooperative worker.
     /// No coordinator; epoch plans are synthesized locally over the whole
-    /// dataset for `num_epochs`.
+    /// dataset for `num_epochs`. `reports` is the receiving end of the
+    /// worker's epoch-report channel: each report becomes one
+    /// [`EpochMetrics`] on [`Self::poll_metrics`].
     pub(crate) fn single(
         worker: GpuWorker<M>,
+        reports: std::sync::mpsc::Receiver<MetricsMsg>,
         num_epochs: usize,
         total_samples: usize,
         start_epoch: usize,
         save_path: Option<String>,
         checkpoint_every: Option<usize>,
     ) -> Self {
+        let (metrics_tx, metrics_rx) = std::sync::mpsc::channel();
         Worker {
             inner: WorkerInner::Single {
                 worker,
@@ -150,6 +159,8 @@ impl<M: Module + 'static> Worker<M> {
                 start_epoch,
                 save_path,
                 checkpoint_every,
+                reports,
+                metrics_tx,
             },
             epoch_state: None,
             pending_plan: None,
@@ -157,9 +168,9 @@ impl<M: Module + 'static> Worker<M> {
             active_guard: None,
             shutdown: false,
             finished: false,
-            forensics: None,  // single device: no peers to unblock
-            metrics_rx: None, // no coordinator aggregates on a single device
-            eval_rx: None,    // no controller eval on a single device
+            forensics: None, // single device: no peers to unblock
+            metrics_rx: Some(metrics_rx),
+            eval_rx: None, // no controller eval on a single device
         }
     }
 
@@ -211,16 +222,49 @@ impl<M: Module + 'static> Worker<M> {
         }
     }
 
+    /// Close an epoch (or chunk): the worker's coverage and epoch report,
+    /// then, on a single device, that report published as the epoch's
+    /// [`EpochMetrics`]. A coordinator does this on the cluster path.
+    fn end_epoch(&mut self, st: &mut EpochState) -> Result<()> {
+        self.worker_mut().end_epoch(st)?;
+        if let WorkerInner::Single {
+            worker,
+            reports,
+            metrics_tx,
+            ..
+        } = &self.inner
+        {
+            let device_index = match worker.device() {
+                Device::CUDA(idx) => idx,
+                _ => 0,
+            };
+            while let Ok(report) = reports.try_recv() {
+                // One rank, so its share of the epoch is the whole of it.
+                let metrics = super::aggregate_epoch_metrics(
+                    report.epoch,
+                    std::slice::from_ref(&report),
+                    &[device_index],
+                    &[1.0],
+                );
+                if let Ok(mut latest) = worker.aggregated_metrics().lock() {
+                    *latest = Some(metrics.clone());
+                }
+                let _ = metrics_tx.send(metrics);
+            }
+        }
+        Ok(())
+    }
+
     /// The model, for the user's forward + loss. No rank / device surface —
     /// the cohort is presented as one logical trainer.
     pub fn model(&self) -> &M {
         self.worker_ref().model()
     }
 
-    /// The controller's most recent cross-rank aggregated [`EpochMetrics`], or
-    /// `None` before the first epoch has been aggregated. This is the
-    /// collective-as-a-whole monitoring surface (never per-rank locals);
-    /// `None` on the single-device path (no coordinator aggregates).
+    /// The most recent [`EpochMetrics`], or `None` before the first epoch has
+    /// closed. On a cluster it is the controller's cross-rank aggregate, the
+    /// collective-as-a-whole monitoring surface (never per-rank locals). On a
+    /// single device it is that device's own epoch, in the same shape.
     pub fn epoch_metrics(&self) -> Option<EpochMetrics> {
         self.worker_ref()
             .aggregated_metrics()
@@ -240,8 +284,11 @@ impl<M: Module + 'static> Worker<M> {
     /// that advances control (frames are dispatched inside `step` / `next_plan`
     /// on *this* thread), so there is no separate pump to wait on — a blocking
     /// "next" would deadlock. Call it after each `step` / at epoch boundaries
-    /// and feed what it returns to your monitor. Always empty on the
-    /// single-device path (no controller aggregates).
+    /// and feed what it returns to your monitor.
+    ///
+    /// A single-device run yields one entry per epoch too, built from the
+    /// device's own epoch report when the epoch's last batch has been
+    /// stepped, so a loop written against this needs no single-device case.
     ///
     /// [`DdpHandle::poll_metrics`]: super::DdpHandle::poll_metrics
     pub fn poll_metrics(&self) -> Vec<EpochMetrics> {
@@ -341,7 +388,7 @@ impl<M: Module + 'static> Worker<M> {
         if let Some(mut st) = self.epoch_state.take()
             && !st.shutdown()
         {
-            self.worker_mut().end_epoch(&mut st)?;
+            self.end_epoch(&mut st)?;
         }
         self.pending_plan = None;
         self.compute_start = None;
@@ -355,6 +402,7 @@ impl<M: Module + 'static> Worker<M> {
                 start_epoch,
                 save_path,
                 checkpoint_every,
+                ..
             } => {
                 // The epochs before `next_epoch` are closed. Periodic bundle
                 // on that boundary; `finish` writes the final one, so a
@@ -455,7 +503,7 @@ impl<M: Module + 'static> Worker<M> {
                 if st.shutdown() {
                     self.shutdown = true; // skip end_epoch (matches managed)
                 } else {
-                    self.worker_mut().end_epoch(&mut st)?;
+                    self.end_epoch(&mut st)?;
                 }
                 // Cursor cleared (st dropped); next_plan starts the next one.
                 Ok(None)
@@ -519,7 +567,7 @@ impl<M: Module + 'static> Worker<M> {
         if let Some(mut st) = self.epoch_state.take()
             && !st.shutdown()
         {
-            self.worker_mut().end_epoch(&mut st)?;
+            self.end_epoch(&mut st)?;
         }
 
         // Borrow (never move) self.inner — `Worker` has a Drop impl, so moving
