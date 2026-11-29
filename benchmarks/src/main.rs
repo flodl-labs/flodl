@@ -18,6 +18,7 @@
 //!   --epochs N     Measured epochs per run (default: 20)
 //!   --warmup N     Warmup epochs per run (default: 3)
 //!   --runs N       Total runs per benchmark: 1 warmup + N-1 measured (default: 4)
+//!   --loaded-blas  Print the cuBLAS libraries this process loaded, and exit
 
 mod harness;
 mod optim;
@@ -26,6 +27,31 @@ mod tier2;
 
 use flodl::{gpu_available, set_cudnn_benchmark, Device};
 use harness::{BenchResult, print_result};
+
+/// Print the path of every cuBLAS library mapped into this process, one per
+/// line. The GPU is used first, since the libraries load on first use. What
+/// is mapped is the only reliable answer: the loader's search order decides,
+/// not what the libtorch directory contains.
+fn print_loaded_blas(device: Device) -> flodl::Result<()> {
+    if device == Device::CPU {
+        return Ok(());
+    }
+    let opts = flodl::TensorOptions { dtype: flodl::DType::Float32, device };
+    let x = flodl::Tensor::randn(&[8, 8], opts)?;
+    x.matmul(&x)?.sum()?.item()?;
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let mut paths: Vec<&str> = maps
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .filter(|path| path.contains("libcublas"))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    for path in paths {
+        println!("{path}");
+    }
+    Ok(())
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -47,6 +73,14 @@ fn main() {
         Device::CPU
     };
     eprintln!();
+
+    if args.iter().any(|a| a == "--loaded-blas") {
+        if let Err(e) = print_loaded_blas(device) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let run_all = !tier1_only && !tier2_only && !optim_only && single.is_none();
 

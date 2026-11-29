@@ -65,8 +65,9 @@ fdl bench --promote <timestamp>   # or a specific one
 
 The published set is named by the date and commit in its report, is never
 overwritten, and is meant to be committed with the results it backs. The
-step warns when the run was a single round, had unlocked GPU clocks, or
-measured uncommitted sources.
+step warns when the run was a single round, had unlocked GPU clocks,
+measured uncommitted sources, or ran the two sides on different cuBLAS
+builds.
 
 ## Measurement methodology
 
@@ -188,6 +189,7 @@ benchmarks/
     harness.py       -- Python harness (mirrors harness.rs)
     compare.py       -- Comparison tables (throughput, optimizer step, memory)
     merge_rounds.py  -- Multi-round aggregation
+    blas_id.py       -- Which cuBLAS a side actually loaded
     tier1/           -- Python benchmarks
     tier2/           -- Python benchmarks
     optim/           -- Optimizer-step benchmarks
@@ -210,6 +212,30 @@ The Rust and Python harnesses are structurally identical:
 
 This ensures the comparison measures framework overhead, not harness
 differences.
+
+### Library parity
+
+Matrix products run in cuBLAS, and two builds of it can differ by tens of
+percent on a single model (12.8.3 against 12.8.4 on an RTX 5060 Ti: from
+10% faster to 45% slower, depending on the benchmark). The comparison is
+therefore only about the frameworks when both sides load the same build.
+
+PyTorch runs with `LD_LIBRARY_PATH` unset, on the libraries its own wheel
+ships, which is what a `pip install torch` user gets. The image sets that
+variable for the Rust side, and it outranks a wheel's `RUNPATH`: inherited,
+it made PyTorch's cuBLAS load the CUDA toolkit's `libcublasLt` instead of
+its own.
+
+Each side then reports the cuBLAS its process actually loaded, read from
+the process itself, and the report header carries both:
+
+```
+cuBLAS:   flodl 12.8.4 | PyTorch 12.8.4
+```
+
+A libtorch built from source links the toolkit's cuBLAS, so the two can
+legitimately differ. The run then says `MISMATCH` up front and in the
+report, and its deltas include the libraries.
 
 ## Adding a benchmark
 
