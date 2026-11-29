@@ -446,6 +446,54 @@ fn test_gate_weights_are_per_sample() {
     }
 }
 
+/// Weights for a `[batch, time, features]` stream: one pair per position,
+/// alternating along the flattened positions.
+struct PositionRouter;
+impl Module for PositionRouter {
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        let shape = input.shape();
+        let (batch, time) = (shape[0], shape[1]);
+        let mut w = Vec::new();
+        for p in 0..batch * time {
+            if p % 2 == 0 {
+                w.extend_from_slice(&[0.25, 0.75]);
+            } else {
+                w.extend_from_slice(&[0.75, 0.25]);
+            }
+        }
+        Ok(Variable::new(from_f32(&w, &[batch, time, 2]), false))
+    }
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![]
+    }
+}
+
+#[test]
+fn test_gate_weights_are_per_position_on_a_sequence() {
+    // Three features against two experts: a mix that confused the expert
+    // axis with the feature axis would not even broadcast.
+    let graph = FlowBuilder::from(Identity)
+        .gate(PositionRouter, vec![Box::new(Doubler), Box::new(Tripler)])
+        .build()
+        .unwrap();
+
+    let values: Vec<f32> = (1..=12).map(|v| v as f32).collect();
+    let x = Variable::new(from_f32(&values, &[2, 2, 3]), false);
+    let y = graph.forward(&x).unwrap();
+    assert_eq!(y.shape(), vec![2, 2, 3]);
+
+    // Even positions mix to 2.75x, odd positions to 2.25x.
+    let d = y.data().to_f32_vec().unwrap();
+    for (i, x) in values.iter().enumerate() {
+        let want = x * if (i / 3) % 2 == 0 { 2.75 } else { 2.25 };
+        assert!(
+            (d[i] - want).abs() < 1e-4,
+            "elem {i}: want {want}, got {}",
+            d[i]
+        );
+    }
+}
+
 #[test]
 fn test_gate_backward_batched() {
     // Every row must receive gradient through its own mixture weights.
