@@ -53,6 +53,12 @@ SERIES_RE = re.compile(r"^\d+\.\d+\.x$")
 # Set by main() from --channel. Everything the build writes goes under it.
 GUIDE_DIR = None
 
+# Images a guide page embeds from docs/charts/. A page is served at its own
+# permalink directory, so the source's relative `charts/x.svg` would resolve
+# under the page; each channel carries its own copy instead, which also keeps
+# a frozen series showing the chart it shipped with.
+CHART_PREFIX = "docs/charts/"
+
 # Borrow the fence-aware reader from the docs linter rather than writing a second
 # one. There must be exactly ONE fence-aware markdown parser in this repo: a
 # second is a second thing that can be fence-blind, and fence blindness has
@@ -250,6 +256,13 @@ def rewrite_links(text, source_rel=None, source_to_permalink=None):
             for prefix, url in GITHUB_PREFIXES:
                 if resolved.startswith(prefix):
                     return f'[{label}]({url}{resolved[len(prefix):]}{anchor})'
+            if resolved.startswith(CHART_PREFIX) and GUIDE_DIR:
+                name = resolved[len(CHART_PREFIX):]
+                dst = os.path.join(GUIDE_DIR, "charts", name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO_ROOT, resolved), dst)
+                channel = os.path.basename(GUIDE_DIR)
+                return f'[{label}](/guide/{channel}/charts/{name})'
             return m.group(0)
 
         text = re.sub(

@@ -35,7 +35,7 @@ anchors:
     title: "Runnable examples"
   - id: "further-reading"
     title: "Further reading"
-last_modified_at: 2026-08-09T19:21:41+02:00
+last_modified_at: 2026-11-29T04:16:45+01:00
 ---
 
 # HuggingFace Integration

@@ -289,7 +289,7 @@ Measured on an Apple M5 Pro (20-core GPU), macOS 26.5.1, LibTorch
 | 256 | 208.193 | 41.628 | 5.00× | 1229.6 | 6149.7 |
 | 512 | 423.821 | 89.302 | 4.75× | 1208.1 | 5733.3 |
 
-![CPU and Apple MPS TinyBERT training throughput and step time](charts/mps-tinybert.svg)
+![CPU and Apple MPS TinyBERT training throughput and step time](/guide/0.9.x/charts/mps-tinybert.svg)
 
 The container commands (`./fdl test`, `./fdl build`) stay the Linux
 arm64 CPU path. They do not see MPS.
