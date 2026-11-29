@@ -559,10 +559,12 @@ impl DdpHandle {
             profile_graph: false,
         };
 
-        // The worker holds the sender ends; the cooperative Worker never drains
-        // the receivers (report_timing / report_epoch sends fail silently once
-        // the WorkerChannels drop — the single-device path reports to no one).
-        let (worker_endpoints, _worker_channels) = GpuWorker::<M>::channels();
+        // The worker holds the sender ends. The cooperative Worker keeps the
+        // epoch-report receiver, which it turns into `poll_metrics` entries;
+        // the other receivers drop here, so the per-batch timing sends fail
+        // silently instead of queueing with no one to read them.
+        let (worker_endpoints, worker_channels) = GpuWorker::<M>::channels();
+        let reports = worker_channels.metrics_rx;
         let (timing_tx, metrics_tx, param_tx, final_param_tx, control_rx) = worker_endpoints;
 
         let mut worker = GpuWorker::new(
@@ -596,6 +598,7 @@ impl DdpHandle {
 
         Ok(Worker::single(
             worker,
+            reports,
             num_epochs,
             total_samples,
             resume.map_or(0, |r| r.start_epoch),
