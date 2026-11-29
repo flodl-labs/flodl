@@ -51,8 +51,15 @@ fn make_det_worker_with(
     total: usize,
     precision: crate::nn::Precision,
 ) -> (GpuWorker<Linear>, WorkerChannels) {
-    let dev = test_device();
+    make_det_worker_on(total, precision, test_device())
+}
 
+/// [`make_det_worker_with`] on a chosen device.
+fn make_det_worker_on(
+    total: usize,
+    precision: crate::nn::Precision,
+    dev: Device,
+) -> (GpuWorker<Linear>, WorkerChannels) {
     let tmp = Linear::on_device(4, 2, dev).unwrap();
     let initial_params: Vec<Tensor> = tmp.parameters().iter().map(|p| p.variable.data()).collect();
     let initial_buffers: Vec<Tensor> = tmp.buffers().iter().map(|b| b.get()).collect();
@@ -341,6 +348,65 @@ fn an_f16_worker_scales_the_loss_and_skips_a_step_with_bad_gradients() {
     w.train_step(&batch, &mse_train).unwrap();
     assert_ne!(weights(&w), before);
     assert!(weights(&w).iter().all(|v| v.is_finite()));
+}
+
+// The trainer picks the Apple GPU for a single-device run, so the worker
+// has to train there end to end: batches uploaded, steps taken at each
+// precision (f16 through the loss scaler), final state back on the host.
+#[test]
+fn test_mps_worker_trains_at_every_precision() {
+    let Some(dev) = crate::tensor::test_mps_device() else {
+        return;
+    };
+    let (total, epochs) = (16, 2);
+    for precision in crate::nn::Precision::ALL {
+        let (mut w, _ch) = make_det_worker_on(total, *precision, dev);
+        let before = w.snapshot_params();
+        for epoch in 0..epochs {
+            let plan = EpochPlan {
+                epoch,
+                partition_offset: 0,
+                partition_size: total,
+            };
+            w.run_epoch_plan(&plan, &mse_train).unwrap();
+        }
+        assert_eq!(w.local_step(), epochs * total / 4, "{precision}");
+        let after = w.snapshot_params();
+        for (b, a) in before.params.iter().zip(&after.params) {
+            assert_eq!(a.device(), Device::CPU, "{precision}: snapshot on the host");
+            let (b, a) = (b.to_f32_vec().unwrap(), a.to_f32_vec().unwrap());
+            assert!(a.iter().all(|v| v.is_finite()), "{precision}");
+            assert_ne!(a, b, "{precision}: training must move the weights");
+        }
+    }
+}
+
+// The cooperative loop on the Apple GPU: the batch arrives on the device
+// and the finished state comes back on the host.
+#[test]
+fn test_mps_cooperative_worker_trains_and_finishes() {
+    let Some(dev) = crate::tensor::test_mps_device() else {
+        return;
+    };
+    let (total, epochs) = (16, 2);
+    let (w, ch) = make_det_worker_on(total, crate::nn::Precision::F32, dev);
+    let mut coop = Worker::single(w, ch.metrics_rx, epochs, total, 0, None, None);
+    let mut steps = 0;
+    while let Some(_plan) = coop.next_plan().unwrap() {
+        while let Some(batch) = coop.next_batch().unwrap() {
+            assert_eq!(batch[0].device(), dev);
+            let loss = mse_train(coop.model(), &batch).unwrap();
+            loss.backward().unwrap();
+            coop.step(&loss).unwrap();
+            steps += 1;
+        }
+    }
+    assert_eq!(steps, epochs * total / 4);
+    let metrics = coop.poll_metrics();
+    assert_eq!(metrics.len(), epochs);
+    assert!(metrics.iter().all(|m| m.avg_loss.is_finite()));
+    let state = coop.finish().unwrap();
+    assert!(state.params.iter().all(|p| p.device() == Device::CPU));
 }
 
 #[test]

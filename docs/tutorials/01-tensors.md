@@ -353,11 +353,22 @@ The `_idx` variants (`gpu_peak_active_bytes_idx`, `gpu_peak_reserved_bytes_idx`,
 ```rust
 let gpu = t.to_device(Device::CUDA(0))?;   // move to GPU
 let cpu = gpu.to_device(Device::CPU)?;  // move back to CPU
+let mac = t.to_device(Device::MPS)?;    // the Apple Silicon GPU
 
 if flodl::gpu_available() {
     println!("CUDA devices: {}", flodl::gpu_device_count());
 }
 ```
+
+`default_device()` picks for you: the first usable GPU, then the Apple
+GPU, then the CPU. It is what a hand-written loop should start from (the
+trainer makes the same choice by itself).
+
+`Device::CUDA(n)` is an NVIDIA card on a CUDA build and an AMD card on a
+ROCm build; the code is the same. `Device::MPS` is the Apple GPU, with
+`mps_available()` as its check. `device.is_accelerator()` is true for
+both kinds, when all you need to know is whether data has to leave the
+host.
 
 > **Note**: `gpu_device_count()` and `gpu_available()` initialize
 > libtorch's CUDA context as a side effect. That's safe in

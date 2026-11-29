@@ -53,6 +53,7 @@ material in reading order for browsing the repository directly.
 
 - [Windows / WSL2](windows-wsl.md)
 - [Mac / Apple Silicon](mac-apple-silicon.md)
+- [AMD GPUs (ROCm)](amd-rocm.md)
 - [Troubleshooting](troubleshooting.md)
 
 ## Not in the guide

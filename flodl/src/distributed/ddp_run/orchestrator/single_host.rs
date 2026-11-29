@@ -136,6 +136,34 @@ pub(crate) fn final_bundle_lost(e: crate::tensor::TensorError) -> crate::tensor:
     ))
 }
 
+/// The device a run with no cluster trains on, or `None` when two or
+/// more GPUs are usable and none is pinned (the caller's multi-GPU case).
+///
+/// A pinned device is probed and returned, or refused: a device the
+/// caller named is never replaced by another. Unpinned, the order is the
+/// first usable GPU, then the Apple GPU, then the CPU.
+pub(super) fn single_device(pinned: Option<Device>) -> Result<Option<Device>> {
+    if let Some(device) = pinned {
+        crate::tensor::probe_device(device).map_err(|e| {
+            crate::tensor::TensorError::new(&format!(
+                "the run is pinned to device `{device}`, which cannot run: {e}"
+            ))
+        })?;
+        return Ok(Some(device));
+    }
+    let gpus = crate::tensor::usable_gpu_devices();
+    Ok(pick_single_device(&gpus, || {
+        crate::tensor::probe_device(Device::MPS).is_ok()
+    }))
+}
+
+/// [`single_device`]'s unpinned choice, on what the probes found.
+fn pick_single_device(gpus: &[Device], mps_runs: impl FnOnce() -> bool) -> Option<Device> {
+    // Two or more GPUs is the caller's multi-GPU case. Below that it is
+    // the choice a hand-written loop gets from `default_device`.
+    (gpus.len() < 2).then(|| crate::tensor::choose_device(gpus, mps_runs))
+}
+
 impl DdpHandle {
     /// Single-GPU fallback: run training on the main thread.
     ///
@@ -611,6 +639,33 @@ impl DdpHandle {
 #[cfg(test)]
 mod tests {
     use super::solo_resume_epoch;
+    use super::{Device, pick_single_device};
+
+    #[test]
+    fn an_unpinned_run_takes_a_gpu_then_the_apple_gpu_then_the_cpu() {
+        let (a, b) = (Device::CUDA(0), Device::CUDA(1));
+        // One GPU wins without the Apple GPU being asked about.
+        assert_eq!(
+            pick_single_device(&[b], || panic!("not consulted")),
+            Some(b)
+        );
+        assert_eq!(pick_single_device(&[], || true), Some(Device::MPS));
+        assert_eq!(pick_single_device(&[], || false), Some(Device::CPU));
+        // Two or more is the caller's multi-GPU case, not a single device.
+        assert_eq!(pick_single_device(&[a, b], || true), None);
+    }
+
+    #[test]
+    fn a_pinned_device_is_used_or_refused_never_replaced() {
+        assert_eq!(
+            super::single_device(Some(Device::CPU)).unwrap(),
+            Some(Device::CPU)
+        );
+        if !crate::tensor::mps_available() {
+            let err = super::single_device(Some(Device::MPS)).unwrap_err();
+            assert!(err.to_string().contains("pinned to device `mps`"), "{err}");
+        }
+    }
     use crate::distributed::{CheckpointMeta, CoverageBlock, EpochCoverage, SaveReason};
 
     /// `(epoch, uncovered ranges)` per pool in flight.

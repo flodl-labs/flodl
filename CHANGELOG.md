@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
+> Upgrading from 0.8.0? Most of this release is additive. What can stop
+> a build: exhaustive `match`es on `Device` (it gained `MPS`), struct
+> literals of the trainer's config structs (new fields), and
+> `ClusterWorker::run_until_shutdown`'s return type. What changes without
+> a compile error: a run that went NaN, stopped early or lost its final
+> checkpoint now fails where it exited 0, `NAdam` follows PyTorch's
+> update rule, and every box of a cluster must run this release. See
+> [UPGRADE.md](UPGRADE.md).
+
 AMD support in this cycle was verified on real hardware by @dhekimian (gfx1151 Strix Halo, gfx1201 Radeon AI PRO R9700) and @DhruvDh (gfx1100 Radeon RX 7900 XTX). Their runs, measurements and patches are in [#80].
+Native Apple GPU support is @newQuery's ([#72]).
 
 ### Changed
 
@@ -65,14 +77,23 @@ AMD support in this cycle was verified on real hardware by @dhekimian (gfx1151 S
 
 ### Added
 
-- **`Device::MPS`: native Apple Silicon GPU support.** Tensors, autograd, mixed precision and both data loader paths address the Apple GPU as its own device. `Device::is_accelerator()` answers "data must leave the host" (CUDA and MPS), while `is_cuda()` keeps meaning "a CUDA runtime exists". There is no Cargo feature: `mps_available()` is the runtime check. On an M5 Pro, TinyBERT fine-tuning ran 2.4x to 5x faster than on the CPU. `Device` gained a variant, so exhaustive matches need an arm (see UPGRADE.md). Contributed by @newQuery ([#72]).
+#### Devices and precision
 
+- **`Device::MPS`: native Apple Silicon GPU support.** Tensors, autograd, mixed precision and both data loader paths address the Apple GPU as its own device. `Device::is_accelerator()` answers "data must leave the host" (CUDA and MPS), while `is_cuda()` keeps meaning "a CUDA runtime exists". There is no Cargo feature: `mps_available()` is the runtime check. On an M5 Pro, TinyBERT fine-tuning ran 2.4x to 5x faster than on the CPU. The trainer picks it for a single-device run when there is no CUDA or ROCm GPU, and both tiers train there at every precision. `Device` gained a variant, so exhaustive matches need an arm (see UPGRADE.md). Contributed by @newQuery ([#72]).
+- **`default_device()`, and a scaffold that uses the hardware.** The function returns the device a hand-written loop should compute on: the first usable GPU, then the Apple GPU, then the CPU. The project `fdl init` scaffolds trained on the CPU on every machine; its template now starts from `default_device()`, builds the model and its batches there, and prints which device it trains on.
+- **`.device(...)` pins a run to one device.** A builder and `TrainerConfig` setting: the run trains on that device and does not fan out across GPUs, and a device that cannot run is an error. `.device(Device::CPU)` keeps a run on the CPU of a machine that has a GPU, which until now took an empty `CUDA_VISIBLE_DEVICES`.
 - **`TrainerConfig::precision`: mixed-precision training as a trainer setting.** `Precision::Bf16Mixed` runs each rank's training forward under bf16 autocast while parameters, averaging, checkpoints and evaluation stay f32; `Precision::run` does the same for a hand-written loop. On an OLMo run it trained 1.81x faster on an RTX 5060 Ti and 1.89x on a Radeon AI PRO R9700 (measured by @dhekimian, [#80]) with the loss unchanged; a small convolutional model got slower, so it is off by default. A card that only emulates bf16 (NVIDIA below compute capability 8.0) still applies it and says so, and `precision_fallback` keeps such a rank in f32. `ddp-bench` exposes both as `--precision bf16-mixed` and `--precision-fallback`. `WorkerConfig` and `DdpRunConfig` gained two public fields that struct-literal construction needs. `Precision::F16Mixed` (`--precision f16-mixed`) does the same in f16, where the trainer also runs a loss scaler on each rank: the loss is scaled before `backward`, the gradients are unscaled before the clip and the step, and a step with non-finite gradients is skipped. On a small convolutional model, where bf16 can lose to f32, f16 was the fastest of the three on both AMD chips measured (1.6x and 2.4x over f32), and on an RTX 5060 Ti it was faster than bf16 but still slower than f32, so the choice is one to measure. Suggested and measured by @dhekimian ([#80]).
+
+#### Platforms and GPU
+
 - **The shim builds against libtorch 2.11 to 2.15.** It compiled against 2.10 only. The shim now follows the version it is built with (the `c10::cuda` aliases a ROCm libtorch defines itself from 2.11, C++20 and a changed accumulator type from 2.14). `fdl` still downloads 2.10, which no newer version outperformed on the cards measured; this is for those who bring their own libtorch. Patch by @dhekimian ([#80]), who ran it on gfx1151 against 2.11, 2.14.1, 2.15 and the 2.16 nightlies.
 - **TunableOp reaches the ROCm container, and the troubleshooting guide says when to use it.** `PYTORCH_TUNABLEOP_ENABLED`, `_TUNING` and `_FILENAME`, and `AMD_SERIALIZE_KERNEL`, are passed through when set on the host. @dhekimian measured a 2.07x faster OLMo run on gfx1151 with a tuned results file and no gain on gfx1201 ([#80]).
 - **Live GPU metrics on AMD, read from the kernel.** Per-device utilisation came from NVML alone, so a ROCm build reported none. AMD devices are now read from amdgpu's sysfs, with no ROCm SMI and no extra install; temperature and power are read too. A sensor the driver does not publish is reported absent, not zero. Inside a container this needs `--device=/dev/kfd`, the node ROCm itself requires.
 - **Linux ARM (aarch64) CPU support.** PyTorch publishes no linux-aarch64 libtorch archive, but the CPU build ships self-contained inside the torch wheel, so `fdl libtorch download` repackages the wheel into a normal variant, and `fdl setup` carries the whole recipe on an ARM box (Graviton, Ampere, Apple Silicon's Linux container). GPU variants still refuse there by name; `fdl libtorch build` from source remains the GPU path. CI now installs, tests and trains on an arm runner.
 - **Host RAM and the CPU are measured by one probe on every platform.** The RAM probe every data budget reads knew only Linux, so on a Mac each tier that holds data in RAM stayed off and a streaming loader re-read its data every epoch. macOS and Windows are now measured. The CPU name no longer reads "Unknown CPU" on a Mac or on ARM Linux, and the thread count is what the process may use, so a container limited to 8 CPUs on a 64-core host reports 8. `fdl` no longer relies on the deprecated `wmic` on Windows.
+
+#### `fdl`
+
 - **`fdl ui`, the local operations page.** One loopback web page for the project's farms, hardware probe, cluster status and resolved config, with four working areas:
   - **Farm setup and publish.** The join-config wizard as a preview-then-apply form (Apply unlocks only after a dry run of exactly that form state), and publish with its gate build streamed live.
   - **Launch.** The project's `fdl.yml` commands, with a form generated from each command's schema, fdl's global options (verbosity, `--gpus`, `--no-append`, `--no-prebuild`), a help button, and a run ledger from which an entry can be re-launched. There is no stop button on purpose: a killed cluster run leaves ports held and ranks spinning.
@@ -81,16 +102,22 @@ AMD support in this cycle was verified on real hardware by @dhekimian (gfx1151 S
 
   The page drives the CLI and never reimplements it: every panel runs `fdl` and shows the exact command line above its result. Job streams resume where a dropped connection left them, and consoles render the command's own ANSI colours. It has no dependencies, binds 127.0.0.1 only, checks the Host header, and gates every form value before it becomes an argument. Every route requires a session: the URL printed at startup carries a token that the first visit trades for a cookie, so another user of the same box cannot open the page. `fdl ui --url` prints that URL again for a browser that lost its session.
 - **Colour-forcing variables cross the Docker boundary.** `FORCE_COLOR`, `CLICOLOR_FORCE` and `CARGO_TERM_COLOR` are forwarded when set, so `FORCE_COLOR=1 fdl test` colours its output in CI logs as it does on the host.
+- **`fdl cargo` reports and reclaims cargo's on-disk footprint.** Bare `fdl cargo` sizes compiled artifacts and registry caches per path; `fdl cargo target --clear` reclaims the first (cost: a recompile) and `fdl cargo cache --clear` the second (cost: a re-download). Clearing empties the directories and keeps them, since several are bind-mount sources that Docker would recreate as root. `--json` on all three.
+- **`fdl join-config --list` and `--dry-run`.** `--list` enumerates the project's farms with door, controller and credential state. `--dry-run` runs the full pass with every write withheld and reports what an apply would create, update or leave alone. Neither prompts, and both combine with `--json`.
+- **`fdl join-config --libtorch <variant>` pins the libtorch a farm's workers acquire.** The worker yml always declared `libtorch: auto`, which on AMD picks the older ROCm bundle so one image serves every 7.x host. A farm on a known image can now match its runtime exactly. The pin and `--cloud-init-user` are read back from the farm's own files on later runs, so `--regen` keeps them.
+- **`fdl clippy` runs `cargo fmt --all --check` first.** Formatting and lints are one style gate, so the local gate can no longer pass on a tree CI will refuse; `fdl fmt` writes the fix.
+
+#### Observability
+
 - **The dashboard has tabs, plots the engine, and embeds the timeline.** Overview, Architecture (the graph and its heat maps) and Timeline, which shows the controller's forensic timeline or a host's, live or in a saved archive. With `--reports-per-epoch`, the metrics chart also plots the training engine: the ElChe anchor, sync durations, divergence and its growth rate. The saved archive links every host's `timeline.html`.
 - **`timeline.html` shows every series the timeline records.** Per-GPU utilisation and VRAM with idle gaps and sync windows shaded, the anchor trajectory, sync durations, divergence, loss and learning rate, host CPU and RAM, and the samples of remote hosts, which a cluster run used to lose. Zoom keeps spikes visible at any scale.
 - **Telemetry survives a crash and reaches shared storage during the run.** The forensic timeline was RAM-only, so a dying run took its diagnostics with it. Each process now appends samples and events to a bounded ring under `~/.flodl/telemetry/<run>/`, off the training thread, and a shipper mirrors that directory to the shared run directory on its own clock. A stalled shared mount can strand the shipper but never a record append or teardown.
 - **The graph timing heat map across a cluster.** `TrainerConfig::profile_graph` profiles every rank's training graph with device-side events and ships per-node min and mean to the controller at clean teardown. The dashboard renders one heat map per GPU model, never averaging across models or clocks, with an SVG download that saves exactly what is on screen. `Graph::profile_stats()` exposes the same accumulator: the minimum across passes estimates a node's intrinsic cost, the mean what it costs in practice. `ddp-bench` enables it with `--save-dashboard`.
-- **`fdl cargo` reports and reclaims cargo's on-disk footprint.** Bare `fdl cargo` sizes compiled artifacts and registry caches per path; `fdl cargo target --clear` reclaims the first (cost: a recompile) and `fdl cargo cache --clear` the second (cost: a re-download). Clearing empties the directories and keeps them, since several are bind-mount sources that Docker would recreate as root. `--json` on all three.
-- **`fdl join-config --list` and `--dry-run`.** `--list` enumerates the project's farms with door, controller and credential state. `--dry-run` runs the full pass with every write withheld and reports what an apply would create, update or leave alone. Neither prompts, and both combine with `--json`.
-- **`fdl join-config --libtorch <variant>` pins the libtorch a farm's workers acquire.** The worker yml always declared `libtorch: auto`, which on AMD picks the older ROCm bundle so one image serves every 7.x host. A farm on a known image can now match its runtime exactly. The pin and `--cloud-init-user` are read back from the farm's own files on later runs, so `--regen` keeps them.
+
+#### Benchmarks
+
 - **`ddp-bench --olmo-eval in-domain`.** The OLMo bench scored a held-out domain that a small model on a few tens of millions of tokens barely moves, so the eval curve said little about training. `in-domain` scores a slice of the training shard at a fixed offset, kept disjoint from the training data by construction. `out-of-domain` stays the default.
 - **The benchmark suite measures the optimizer step and a launch-heavy model, and its report says what is noise.** Every tier-1 entry used Adam on models dominated by a few large kernels, so a slow optimizer step on many small tensors could not show. The suite gains `resnet20` (65 parameter tensors, built as a graph, SGD with momentum and weight decay) and an optimizer-step table with one row per optimizer (`fdl bench --optim`), plus `fused=True` rows for Adam and AdamW so flodl's fused kernel is also compared like with like. The comparison is now three tables (training throughput, optimizer step, memory), with times per step, the tensor count, the delta with its uncertainty, and a verdict that reads `within noise` when the two sides differ by less than two sigma. `fdl bench` also no longer exits silently on a driver that reports no default GPU clock. A run now writes to its own gitignored `benchmarks/runs/<timestamp>/` and no longer deletes the previous one; `fdl bench promote` copies a run into the committed `benchmarks/published/`, where the rounds behind the published v0.3.0 table now live. The Windows `bench-publish.ps1` and `.cmd` wrappers are removed: the reference results come from native Linux, and the README says how to lock clocks by hand on WSL2.
-- **`fdl clippy` runs `cargo fmt --all --check` first.** Formatting and lints are one style gate, so the local gate can no longer pass on a tree CI will refuse; `fdl fmt` writes the fix.
 
 ### Fixed
 

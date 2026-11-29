@@ -18,6 +18,16 @@ cd "$(git rev-parse --show-toplevel)"
 VERSION=$(awk -F '"' '/^version *=/ { print $2; exit }' Cargo.toml)
 FAIL=0
 
+# A release series' guide is committed under `site/guide/X.Y.x/` and
+# never regenerated, so an earlier series legitimately quotes its own
+# version and its own Rust floor forever. Only the series being cut is
+# held to the current numbers.
+SERIES="${VERSION%.*}.x"
+skip_frozen_guides() {
+    awk -v cur="site/guide/$SERIES/" \
+        '!($0 ~ /^site\/guide\/[0-9]+\.[0-9]+\.x\//) || index($0, cur) == 1'
+}
+
 # --- A. CHANGELOG has a dated entry ---
 if ! grep -qE "^## \[$VERSION\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\b" CHANGELOG.md; then
     echo "FAIL: CHANGELOG.md has no '## [$VERSION] - YYYY-MM-DD' header"
@@ -52,6 +62,7 @@ fi
 # table-form pins still said 0.5.3 and the gate went green.
 STALE_DOC=$(git grep -nE '(flodl|flodl-cli|flodl-cli-macros|flodl-hw|flodl-hf|flodl-sys) *= *(\{ *version *= *)?"=[0-9]+\.[0-9]+\.[0-9]+"' \
     -- '*.md' ':!CHANGELOG.md' ':!site/_site' ':!site/.jekyll-cache' ':!site/_posts' 2>/dev/null |
+    skip_frozen_guides |
     grep -vE "\"=$VERSION\"" || true)
 
 if [ -n "$STALE_DOC" ]; then
@@ -91,7 +102,7 @@ FLOOR_RE='rustup\.rs/\) [0-9]|Rust [0-9]+\.[0-9]+\+|Rust floor|[Mm]inimum Rust|M
 {
     git grep -nE "$FLOOR_RE" \
         -- '*.md' ':!CHANGELOG.md' ':!UPGRADE.md' ':!site/_site' ':!site/.jekyll-cache' ':!site/_posts' \
-        2>/dev/null || true
+        2>/dev/null | skip_frozen_guides || true
     # ENVIRON, not -v: awk processes escapes in -v values, which mangles
     # the backslashes in the pattern (and differs between awks).
     FLOOR_RE="$FLOOR_RE" awk '

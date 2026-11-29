@@ -327,6 +327,18 @@ fn test_mps_synchronize_is_safe_when_unavailable() {
 }
 
 #[test]
+fn the_default_device_is_a_gpu_then_the_apple_gpu_then_the_cpu() {
+    use super::choose_device;
+    let (a, b) = (Device::CUDA(0), Device::CUDA(1));
+    // A usable GPU wins without the Apple GPU being asked about.
+    assert_eq!(choose_device(&[b, a], || panic!("not consulted")), b);
+    assert_eq!(choose_device(&[], || true), Device::MPS);
+    assert_eq!(choose_device(&[], || false), Device::CPU);
+    // Whatever this box has, the choice is a device that runs.
+    assert!(crate::tensor::probe_device(crate::tensor::default_device()).is_ok());
+}
+
+#[test]
 fn test_device_ffi_roundtrip() {
     let devices = [
         Device::CPU,

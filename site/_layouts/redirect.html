@@ -6,14 +6,15 @@
 Soft redirect from a bare /guide/... path to the current release series.
 
 GitHub Pages serves static files and cannot emit a 301, so this is the whole
-redirect mechanism for the version hop. The pieces do different jobs and all
-three are needed:
+redirect mechanism for the version hop. Two pieces, with different jobs:
 
-  refresh    moves a reader, immediately
-  canonical  tells a search engine which URL owns the content, which is what
-             actually consolidates ranking; the refresh alone would not
-  noindex    keeps this stub itself out of the index, so the versioned page
-             competes rather than the placeholder
+  refresh    moves a reader, immediately. Google Search documents an
+             instant meta refresh as a permanent redirect.
+  canonical  tells a search engine which URL owns the content.
+
+No `noindex`: Google's guidance is to consolidate URLs with a redirect or
+rel="canonical" and not with noindex, and a stub marked both ways sends two
+answers to one question. The stub stays out of the sitemap instead.
 
 Cloudflare still fronts this with real 301s for the older flat paths, so a
 legacy link takes two hops. That is deliberate: pointing the CDN rules
@@ -23,7 +24,6 @@ version, silently.
 {%- endcomment -%}
 <meta http-equiv="refresh" content="0; url={{ page.redirect_to | relative_url }}">
 <link rel="canonical" href="{{ page.redirect_to | absolute_url }}">
-<meta name="robots" content="noindex">
 <title>Redirecting to {{ page.redirect_to }}</title>
 </head>
 <body>

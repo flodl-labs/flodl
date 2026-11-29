@@ -399,6 +399,34 @@ pub fn probe_device(device: Device) -> Result<()> {
     }
 }
 
+/// The device a single-device program should compute on: the first GPU
+/// that can run, then the Apple GPU ([`Device::MPS`]), then the CPU.
+///
+/// For a hand-written loop:
+///
+/// ```ignore
+/// let device = default_device();
+/// let model = Linear::on_device(4, 2, device)?;
+/// ```
+///
+/// `Trainer::run` makes the same choice by itself. A program that hands
+/// its training to the trainer must not call this first: it initializes
+/// the GPU runtime, which the trainer's launcher process has to leave
+/// untouched. Use [`crate::sys::detect_gpus`] for a GPU count before the
+/// run.
+pub fn default_device() -> Device {
+    choose_device(&usable_gpu_devices(), || probe_device(Device::MPS).is_ok())
+}
+
+/// [`default_device`]'s choice, on what the probes found.
+pub(crate) fn choose_device(gpus: &[Device], mps_runs: impl FnOnce() -> bool) -> Device {
+    match gpus.first() {
+        Some(gpu) => *gpu,
+        None if mps_runs() => Device::MPS,
+        None => Device::CPU,
+    }
+}
+
 /// Return all GPU devices that can run compute kernels, with warnings
 /// for any excluded devices printed to stderr.
 ///

@@ -321,12 +321,18 @@ use flodl::*;
 use flodl::monitor::Monitor;
 
 fn main() -> Result<()> {
+    // --- Device ---
+    // The first usable GPU (NVIDIA or AMD), the Apple GPU on a Mac, or
+    // the CPU. Pin one instead with e.g. `let device = Device::CPU;`.
+    let device = default_device();
+    println!("device: {device}");
+
     // --- Model ---
-    let model = FlowBuilder::from(Linear::new(4, 32)?)
+    let model = FlowBuilder::from(Linear::on_device(4, 32, device)?)
         .through(GELU)
-        .through(LayerNorm::new(32)?)
-        .also(Linear::new(32, 32)?)       // residual connection
-        .through(Linear::new(32, 1)?)
+        .through(LayerNorm::on_device(32, device)?)
+        .also(Linear::on_device(32, 32, device)?) // residual connection
+        .through(Linear::on_device(32, 1, device)?)
         .build()?;
 
     // --- Optimizer ---
@@ -336,8 +342,9 @@ fn main() -> Result<()> {
     model.train();
 
     // --- Data ---
-    // Replace this with your data loading.
-    let opts = TensorOptions::default();
+    // Replace this with your data loading. Batches are created on the
+    // model's device.
+    let opts = TensorOptions { device, ..Default::default() };
     let batches: Vec<(Tensor, Tensor)> = (0..32)
         .map(|_| {
             let x = Tensor::randn(&[16, 4], opts).unwrap();

@@ -24,6 +24,22 @@ fn dial(port: u16, magic: u32, payload: &[u8]) -> TcpStream {
 
 /// Read one routed stream off `rx` and assert its unread bytes are the
 /// full magic + payload (the dispatcher peeks, never consumes).
+/// Connect and dial a channel the dispatcher will refuse, returning the
+/// stream ready for a timed read of the drop.
+///
+/// Socket options are set before the first write. The dispatcher drops
+/// the connection as soon as it has read the magic, and macOS refuses a
+/// `setsockopt` on a socket its peer already reset (`EINVAL`). For the
+/// same reason the payload write is allowed to see the reset.
+fn dial_refused(port: u16, magic: u32, payload: &[u8]) -> TcpStream {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_nodelay(true).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = write_channel_magic(&mut s, magic);
+    let _ = s.write_all(payload);
+    s
+}
+
 fn recv_and_check(rx: &Receiver<TcpStream>, magic: u32, payload: &[u8]) {
     let mut stream = rx
         .recv_timeout(Duration::from_secs(5))
@@ -108,16 +124,8 @@ fn unknown_magic_dropped_and_dispatcher_continues() {
     let (_mux, accept, port) = start_test_mux();
 
     // Hostile/garbage dial: unknown magic. The dispatcher must drop it
-    // (we observe EOF/reset) and keep serving honest peers. The drop can
-    // land before the rogue's payload does, so that write may already see
-    // the reset: only the honest peer's writes are required to succeed.
-    let mut rogue = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    rogue.set_nodelay(true).unwrap();
-    let _ = write_channel_magic(&mut rogue, 0xDEAD_BEEF);
-    let _ = rogue.write_all(b"junk");
-    rogue
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    // (we observe EOF/reset) and keep serving honest peers.
+    let mut rogue = dial_refused(port, 0xDEAD_BEEF, b"junk");
     let mut buf = [0u8; 1];
     match rogue.read(&mut buf) {
         Ok(0) | Err(_) => {}
@@ -148,10 +156,7 @@ fn closed_channel_resets_dialer_and_dispatcher_continues() {
     // This run has no rendezvous subsystem.
     drop(accept.rendezvous);
 
-    let mut stray = dial(port, CHANNEL_MAGIC_RENDEZVOUS, b"?");
-    stray
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    let mut stray = dial_refused(port, CHANNEL_MAGIC_RENDEZVOUS, b"?");
     let mut buf = [0u8; 1];
     match stray.read(&mut buf) {
         Ok(0) | Err(_) => {}

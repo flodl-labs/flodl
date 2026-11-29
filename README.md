@@ -35,21 +35,20 @@ Same GPU kernels as PyTorch. No Python. No GIL. No GC. Just Rust.
 
 ---
 
-> **What's new** - floDl grew a **second GPU vendor**. `flodl-sys` builds
-> and links against a hipified libtorch, the public API says `gpu_*` where
-> it used to say `cuda_*` (33 deprecated aliases keep existing code
-> compiling), and AMD cards are enumerated from the kernel's KFD topology.
-> Training on AMD is **not yet validated on hardware** - compile, link,
-> provisioning and detection are. Alongside it, a run no longer needs a
-> roster: `fdl join` lets a box dial into a discovery window, and
-> `fdl publish` makes the controller the authority for what a run *is*,
-> which is what turns a pile of cloud instances into a cohort.
-> Two changes do not warn at compile time - the Rust floor is now 1.91,
-> and `flodl-hf` needs owner-qualified Hub repo ids - so see
+> **What's new in 0.9.0** - A run's artifact is its **consensus**: the
+> checkpoint bundle a clean end writes is the model your callbacks receive
+> and your evals score, on one device or a cluster, and a run that went
+> NaN, stopped early or lost its last checkpoint now fails. **AMD**
+> training was verified on real hardware by contributors, and the
+> **Apple GPU** is a native device the trainer picks by itself. Mixed
+> precision is a trainer setting (`bf16-mixed`, `f16-mixed`), every
+> optimizer steps in batched kernels, and `fdl ui` puts farms, launches
+> and live dashboards on one local page. floDl is now dual-licensed,
+> MIT OR Apache-2.0. Read
 > [UPGRADE.md](https://github.com/flodl-labs/flodl/blob/main/UPGRADE.md)
-> before bumping, and the
+> before bumping; the
 > [CHANGELOG](https://github.com/flodl-labs/flodl/blob/main/CHANGELOG.md)
-> for everything else in this release.
+> has the rest.
 
 ---
 
@@ -135,9 +134,9 @@ cargo add flodl && cargo build
 
 For CUDA: `cargo add flodl --features cuda` + [CUDA toolkit](https://developer.nvidia.com/cuda-downloads).
 
-For AMD: `cargo add flodl --features rocm` + [ROCm](https://rocm.docs.amd.com/) (Linux only). `fdl probe` lists any missing toolkit packages with the command to install them.
+For AMD: `cargo add flodl --features rocm` + [ROCm](https://rocm.docs.amd.com/) (Linux only). `fdl probe` lists any missing toolkit packages with the command to install them. See [AMD GPUs (ROCm)](https://github.com/flodl-labs/flodl/blob/main/docs/amd-rocm.md).
 
-For Apple Silicon (Mac M1/M2/M3/M4/M5): see [docs/mac-apple-silicon.md](https://github.com/flodl-labs/flodl/blob/main/docs/mac-apple-silicon.md). The Docker `dev` service is the Linux arm64 container path (`fdl setup` fetches that libtorch itself; `CARGO_BUILD_JOBS=2` in `.env` is the one manual knob). Native training, including the Apple GPU (`Device::MPS`), goes through `fdl` on the host: `fdl libtorch download --cpu`, then `fdl test-mps`. Linux ARM servers (Graviton/Ampere) stay CPU-only.
+For Apple Silicon (Mac M1 to M5): after `fdl libtorch download --cpu`, a native build trains on the Apple GPU (`Device::MPS`) with no feature flag. The Docker `dev` service is the Linux arm64 container path, CPU only. See [Mac / Apple Silicon](https://github.com/flodl-labs/flodl/blob/main/docs/mac-apple-silicon.md). Linux ARM servers (Graviton, Ampere) are CPU only.
 
 > **Using tch-rs or PyTorch C++?** `fdl` also works as a standalone
 > libtorch manager outside of flodl: download any CPU/CUDA variant,
@@ -470,11 +469,13 @@ the **[Observation example](https://github.com/flodl-labs/flodl/tree/main/flodl/
 ## Multi-GPU Training
 
 The **same `Trainer::builder` call** scales from CPU to N GPUs on one
-host to N GPUs across many hosts. On a host with 2+ visible CUDA
-devices, floDl auto-promotes to process-per-rank fan-out
-automatically - zero training-loop changes. To scope which devices a
-run may use, `fdl --gpus 0,1 <cmd>` (or `--gpus all`) works on any
-command, at any position.
+host to N GPUs across many hosts. On a host with 2+ visible GPUs,
+floDl auto-promotes to process-per-rank fan-out - zero training-loop
+changes. With one device it trains there: the GPU, the Apple GPU on a
+Mac, or the CPU. To scope which devices a run may use,
+`fdl --gpus 0,1 <cmd>` (or `--gpus all`) works on any command, at any
+position, and `.device(Device::CPU)` on the builder pins a run to one
+device from code.
 
 ```rust
 // Universal entry: works on CPU, 1 GPU, N GPUs single-host, N GPUs multi-host.
@@ -661,9 +662,11 @@ floDl covers the modules, losses, and optimizers you actually use:
 | **Tensor Ops** | 100+ | Full arithmetic, trig, reductions, shape, indexing, comparisons, fused ops |
 | **Autograd** | 90+ | Differentiable backward for every op above |
 
-Fused Adam/AdamW on CUDA (single kernel for all parameters). Fused gradient
-clipping via foreach ops. Mixed precision with `AutocastGuard` + `GradScaler`.
-CUDA Graphs for replay-based training.
+Every optimizer updates a parameter group in a few batched kernels, Adam
+and AdamW through libtorch's fused kernel. Fused gradient clipping via
+foreach ops. Mixed precision as a trainer setting
+(`.precision(Precision::Bf16Mixed)` or `F16Mixed`), or by hand with
+`AutocastGuard` + `GradScaler`. CUDA Graphs for replay-based training.
 
 The [full migration guide](https://github.com/flodl-labs/flodl/blob/main/docs/pytorch_migration.md) has side-by-side
 code for every op, module, and pattern.
@@ -672,7 +675,8 @@ code for every op, module, and pattern.
 
 Same CUDA kernels as PyTorch - the difference comes from what happens
 *between* kernel launches. Ten models, ten interleaved rounds, locked GPU
-clocks (RTX 5060 Ti, v0.3.0 vs PyTorch 2.10.0):
+clocks (RTX 5060 Ti, v0.3.0 vs PyTorch 2.10.0; a fresh run on 0.9.0
+follows the release):
 
 | Model | PyTorch | flodl | Delta |
 |---|---:|---:|---:|
@@ -738,7 +742,8 @@ Ownership ensures tensors are freed exactly once. The borrow checker
 prevents data races at compile time.
 
 **Same GPU kernels.** floDl binds libtorch - the C++ library under
-PyTorch. CUDA, cuBLAS, cuDNN are identical. floDl replaces the dispatch
+PyTorch. CUDA, cuBLAS and cuDNN are identical, as are the ROCm and MPS
+backends on AMD and Apple hardware. floDl replaces the dispatch
 path, autograd tracking, and graph execution.
 
 ## Features Reference
@@ -811,6 +816,7 @@ codegen-units = 1
 | `ElCheMode` | `NcclSync/Cadence`, `CpuSync/Cadence/Async`. Default `NcclCadence`. |
 | `ElCheConfig` | Anchor tuning, partition ratios, convergence guard, EASGD, meta-controller. |
 | `TrainerConfig` | Umbrella: dataset, callbacks, checkpointing, resume, cluster topology. |
+| `.precision(...)` / `.device(...)` | Mixed precision (`Bf16Mixed`, `F16Mixed`) and a one-device pin, as trainer settings. |
 | `ClusterBuilder` | Programmatic cluster construction (mirrors `fdl.cluster.yml`). |
 | `flodl::sys::detect_gpus` | GPU detection that loads no GPU runtime; vendor-plural (nvidia-smi / KFD), scoped to the build's vendor. Canonical pre-`Trainer::run` query. |
 | `LevelGuard` / `GrowthGuard` / `NoGuard` | Convergence guards - LevelGuard (divergence level) is default; GrowthGuard watches the rate and may cut the anchor. Guard is authoritative over `overhead_target`. |
@@ -836,11 +842,13 @@ Developed and tested from NVIDIA Pascal (GTX 1060 6GB) to Blackwell
 links libtorch's stable C API, which supports every architecture the driver
 supports. If `nvidia-smi` works, floDl trains on it.
 
-**AMD (ROCm)** builds, links and detects: `fdl libtorch download --rocm 7.0`
-installs the ROCm build, `--features rocm` compiles against it, and GPUs are
-enumerated from the kernel's KFD topology. Training on AMD is **not yet
-validated on hardware** - the vendor axis is in place, the runtime numbers
-are not. A libtorch build serves one vendor, so a host picks CUDA or ROCm,
+**AMD (ROCm)** trains: `fdl libtorch download --rocm 7.0` installs the ROCm
+build, `--features rocm` compiles against it, and GPUs are enumerated from
+the kernel's KFD topology. It has been run by contributors on a Strix Halo
+APU (gfx1151), a Radeon AI PRO R9700 (gfx1201) and a Radeon RX 7900 XTX
+(gfx1100); flodl's own CI builds the ROCm variant but has no AMD card to
+run on ([guide](https://github.com/flodl-labs/flodl/blob/main/docs/amd-rocm.md)).
+A libtorch build serves one vendor, so a host picks CUDA or ROCm,
 never both in one process (and a join window refuses a cohort mixing the
 two under NCCL/RCCL; the CPU averaging modes mix legally). Vendor-plural
 today: detection (`fdl probe` / `diagnose`), variant install, the walk-in
@@ -852,7 +860,8 @@ and `fdl nccl build` (RCCL ships inside libtorch-rocm).
 Linux and [Windows via WSL2](https://github.com/flodl-labs/flodl/blob/main/docs/windows-wsl.md)
 are the trained-on platforms - the benchmarks above were produced under
 Docker on WSL2, so it is a measured path rather than a claimed one. Apple
-Silicon runs CPU-only through Docker
+Silicon trains natively on the Apple GPU (`Device::MPS`), or CPU-only
+through Docker
 ([guide](https://github.com/flodl-labs/flodl/blob/main/docs/mac-apple-silicon.md)).
 
 ## Documentation
@@ -866,13 +875,14 @@ Silicon runs CPU-only through Docker
 | **Know PyTorch** | [Porting Guide](https://github.com/flodl-labs/flodl/blob/main/docs/porting.md) (or `/port` with AI) then [Graph Builder](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/05-graph-builder.md) |
 | **Scaling to multi-GPU** | [Multi-GPU Training](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/11-multi-gpu.md) then [Heterogeneous & Multi-Host DDP](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/12-async-ddp.md) |
 | **Bringing a HuggingFace model** | [HuggingFace Integration](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/14-flodl-hf.md): load BERT, RoBERTa, DistilBERT, ALBERT, XLM-R, or DeBERTa-v2; classify, NER, QA, or fill-mask; fine-tune and round-trip back to the HF ecosystem |
+| **On AMD or Apple hardware** | [AMD GPUs (ROCm)](https://github.com/flodl-labs/flodl/blob/main/docs/amd-rocm.md), [Mac / Apple Silicon](https://github.com/flodl-labs/flodl/blob/main/docs/mac-apple-silicon.md), [Windows / WSL2](https://github.com/flodl-labs/flodl/blob/main/docs/windows-wsl.md) |
 | **Just show me code** | [`quickstart`](https://github.com/flodl-labs/flodl/tree/main/flodl/examples/quickstart/) or [`showcase`](https://github.com/flodl-labs/flodl/tree/main/flodl/examples/showcase/) |
 | **Forking or hacking on flodl itself** | [CONTRIBUTING.md](https://github.com/flodl-labs/flodl/blob/main/CONTRIBUTING.md) - clone-to-`fdl test` in four commands, the `*.example` templates you copy locally, and the gates a PR has to pass |
 
 ### Tutorials
 
 0. **[Rust for PyTorch Users](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/00-rust-primer.md)** - 10 Rust patterns in 15 minutes
-1. **[Tensors](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/01-tensors.md)** - creation, ops, memory, CUDA
+1. **[Tensors](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/01-tensors.md)** - creation, ops, memory, devices
 2. **[Autograd](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/02-autograd.md)** - variables, gradients, backward
 3. **[Modules](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/03-modules.md)** - all layers, convolutions, RNNs, attention, normalization
 4. **[Training](https://github.com/flodl-labs/flodl/blob/main/docs/tutorials/04-training.md)** - losses, optimizers, mixed precision, full loop
@@ -926,11 +936,11 @@ Silicon runs CPU-only through Docker
 +-----------------------------------------------------------+
 |  autograd/ Reverse-mode AD, gradient tracking             |
 +-----------------------------------------------------------+
-|  tensor/   Owned tensors with Drop, CPU + CUDA            |
+|  tensor/   Owned tensors with Drop, CPU + GPU             |
 +-----------------------------------------------------------+
 |  flodl-sys   FFI bindings to libtorch C++ shim            |
 +-----------------------------------------------------------+
-|  libtorch / CUDA / NCCL                                   |
+|  libtorch / CUDA, ROCm, MPS / NCCL                        |
 +-----------------------------------------------------------+
 ```
 

@@ -85,8 +85,30 @@ active**, the framework:
 
 Auto-promote is **`cfg(not(test))`-gated** for flodl's own test suite
 (so `Ddp::wrap` keeps driving the thread-based multi-GPU tests
-in-process). External crates that want a single-rank run on a
-multi-GPU host scope down via `CUDA_VISIBLE_DEVICES=0`.
+in-process).
+
+### Which device a run trains on
+
+With fewer than two GPUs there is nothing to fan out, and the run trains
+on one device, chosen in this order: the usable CUDA or ROCm GPU, then
+the Apple GPU (`Device::MPS`), then the CPU.
+
+`.device(...)` on the builder (or on `TrainerConfig`) pins the run
+instead:
+
+```rust
+Trainer::builder(model_factory, optim_factory, train_step)
+    .dataset(dataset)
+    .batch_size(32)
+    .num_epochs(10)
+    .device(Device::CPU)        // or Device::CUDA(1), Device::MPS
+    .run()?;
+```
+
+A pinned run trains on that device and never fans out, so it is also how
+to get a single-rank run on a multi-GPU host. A device that cannot run
+is an error, not a fallback. A cluster rank ignores the setting: its
+device is assigned by the cluster.
 
 ## The critical invariant - no CUDA before `Trainer::run`
 

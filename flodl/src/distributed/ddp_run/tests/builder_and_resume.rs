@@ -35,6 +35,42 @@ fn test_builder_single_gpu_fallback() {
     assert_eq!(state.buffers.len(), 0);
 }
 
+/// A two-epoch builder run, pinned to `device` when one is given.
+fn run_on(device: Option<Device>) -> Vec<Device> {
+    let mut b = crate::distributed::Trainer::builder(
+        |dev| Linear::on_device(4, 2, dev),
+        |params| crate::nn::SGD::new(params, 0.01, 0.0),
+        mse_train,
+    )
+    .dataset(Arc::new(TestDataset { n: 100 }))
+    .batch_size(4)
+    .num_epochs(2);
+    if let Some(device) = device {
+        b = b.device(device);
+    }
+    let ddp = b.run().unwrap();
+    let devices = ddp.devices().to_vec();
+    let state = ddp.join().unwrap();
+    assert_eq!(state.params.len(), 2);
+    devices
+}
+
+#[test]
+fn a_pinned_device_is_the_one_the_run_trains_on() {
+    // Whatever the box has: one GPU, several (no fan-out, no multi-GPU
+    // refusal), or none.
+    assert_eq!(run_on(Some(Device::CPU)), vec![Device::CPU]);
+}
+
+#[test]
+fn test_mps_trainer_picks_the_apple_gpu_unasked() {
+    if crate::tensor::test_mps_device().is_none() {
+        return;
+    }
+    assert_eq!(run_on(None), vec![Device::MPS]);
+    assert_eq!(run_on(Some(Device::CPU)), vec![Device::CPU]);
+}
+
 // `test_async_ddp_multi_gpu_nccl` drove the in-process multi-GPU engine via
 // the builder entry; that engine was removed (production auto-promotes to
 // process-per-rank). End-to-end multi-GPU training is validated by the
