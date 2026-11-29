@@ -159,12 +159,9 @@ pub(super) fn single_device(pinned: Option<Device>) -> Result<Option<Device>> {
 
 /// [`single_device`]'s unpinned choice, on what the probes found.
 fn pick_single_device(gpus: &[Device], mps_runs: impl FnOnce() -> bool) -> Option<Device> {
-    match gpus {
-        [] if mps_runs() => Some(Device::MPS),
-        [] => Some(Device::CPU),
-        [gpu] => Some(*gpu),
-        _ => None,
-    }
+    // Two or more GPUs is the caller's multi-GPU case. Below that it is
+    // the choice a hand-written loop gets from `default_device`.
+    (gpus.len() < 2).then(|| crate::tensor::choose_device(gpus, mps_runs))
 }
 
 impl DdpHandle {

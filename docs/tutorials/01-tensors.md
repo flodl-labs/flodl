@@ -360,6 +360,10 @@ if flodl::gpu_available() {
 }
 ```
 
+`default_device()` picks for you: the first usable GPU, then the Apple
+GPU, then the CPU. It is what a hand-written loop should start from (the
+trainer makes the same choice by itself).
+
 `Device::CUDA(n)` is an NVIDIA card on a CUDA build and an AMD card on a
 ROCm build; the code is the same. `Device::MPS` is the Apple GPU, with
 `mps_available()` as its check. `device.is_accelerator()` is true for

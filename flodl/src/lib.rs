@@ -123,10 +123,10 @@ pub use nn::{
 pub use rng::Rng;
 pub use tensor::{
     DType, Device, DeviceInfo, GpuEvent, GpuEventFlags, GpuStream, Result, StreamGuard, Tensor,
-    TensorError, TensorOptions, cuda_compute_capability, current_gpu_device, gpu_active_bytes,
-    gpu_active_bytes_idx, gpu_allocated_bytes, gpu_allocated_bytes_idx, gpu_arch_name,
-    gpu_available, gpu_device_count, gpu_device_name, gpu_device_name_idx, gpu_devices,
-    gpu_empty_cache, gpu_has_primary_context, gpu_manual_seed_all, gpu_memory_info,
+    TensorError, TensorOptions, cuda_compute_capability, current_gpu_device, default_device,
+    gpu_active_bytes, gpu_active_bytes_idx, gpu_allocated_bytes, gpu_allocated_bytes_idx,
+    gpu_arch_name, gpu_available, gpu_device_count, gpu_device_name, gpu_device_name_idx,
+    gpu_devices, gpu_empty_cache, gpu_has_primary_context, gpu_manual_seed_all, gpu_memory_info,
     gpu_memory_info_idx, gpu_peak_active_bytes, gpu_peak_active_bytes_idx, gpu_peak_reserved_bytes,
     gpu_peak_reserved_bytes_idx, gpu_reset_peak_stats, gpu_reset_peak_stats_idx,
     gpu_smi_memory_info_idx, gpu_synchronize, gpu_utilization, gpu_utilization_idx,

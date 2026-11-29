@@ -884,7 +884,17 @@ if [ "$SCAF_OK" = 1 ] && [ "$UNMET" != 0 ]; then
     note "$HOST: the active libtorch cannot load here (older C library than the archive wants) — fdl reported it, so the run step is skipped rather than asserting the impossible"
     "$FDL_ABS" probe --skip-mount 2>&1 | grep -A 2 "cannot load on this host" | sed 's/^/    /'
 elif [ "$SCAF_OK" = 1 ]; then
-    (cd "$SCAF" && scrubbed "$FDL_ABS" run) || { SCAF_OK=0; SCAF_STEP="fdl run (it BUILT; this is a load/runtime failure)"; }
+    SCAF_LOG=$(mktemp)
+    # `pipefail` is set, so the pipeline fails when the run does.
+    (cd "$SCAF" && scrubbed "$FDL_ABS" run 2>&1 | tee "$SCAF_LOG") \
+        || { SCAF_OK=0; SCAF_STEP="fdl run (it BUILT; this is a load/runtime failure)"; }
+    # The template picks its device and says which. On this runner that
+    # has to be the Apple GPU: a template that quietly trained on the CPU
+    # would pass every other check here.
+    if [ "$SCAF_OK" = 1 ] && [ "$HOST" = macos-aarch64 ] && ! grep -qx "device: mps" "$SCAF_LOG"; then
+        SCAF_OK=0; SCAF_STEP="device check (the template did not train on the Apple GPU: $(grep '^device:' "$SCAF_LOG" || echo 'no device line'))"
+    fi
+    rm -f "$SCAF_LOG"
 fi
 rm -rf "$SCAF_ROOT"
 
