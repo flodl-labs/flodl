@@ -221,8 +221,13 @@ libtorch: the loader ignores `LD_LIBRARY_PATH`, and SIP strips
 from this page's previous instructions; they keep working, but a fresh
 `fdl setup` uses the new names and the symlink can go.)
 
-`Device::MPS` is the Apple GPU. The shim compiles the MPS calls on every
-host; `mps_available()` says whether this process can allocate there.
+`Device::MPS` is the Apple GPU. A native build trains there without
+being asked: `Trainer::run` picks it when the process has an MPS device,
+at every precision (`f32`, `bf16-mixed`, `f16-mixed`).
+`.device(Device::CPU)` on the builder keeps a run on the CPU.
+
+The shim compiles the MPS calls on every host; `mps_available()` says
+whether this process can allocate there.
 The commands below have no `docker:` service, so they run on the host
 against the active macOS libtorch. Where MPS is absent the tests return
 without failing, and a tensor move to MPS is libtorch's own error.
@@ -269,4 +274,4 @@ arm64 CPU path. They do not see MPS.
 
 ---
 
-Previous: [Windows / WSL2](windows-wsl.md) | Next: [Troubleshooting](troubleshooting.md)
+Previous: [Windows / WSL2](windows-wsl.md) | Next: [AMD GPUs (ROCm)](amd-rocm.md)

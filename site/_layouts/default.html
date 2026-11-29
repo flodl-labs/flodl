@@ -85,6 +85,12 @@
 </head>
 <body{% if page.url contains '/guide' %} class="guide-page"{% endif %}>
 
+{%- comment -%}
+  Guide links name the current release series directly. The bare
+  /guide/... paths are redirect stubs kept for links already published
+  elsewhere; an internal link should name the page itself, not a hop to it.
+{%- endcomment -%}
+{%- assign guide_current = '/guide/' | append: site.data.guide_versions.current -%}
 <header class="site-header">
   <nav>
     <a href="{{ '/' | relative_url }}" class="logo"><img src="{{ '/assets/images/logo-nav.png' | relative_url }}?v={{ site.data.asset_hashes['/assets/images/logo-nav.png'] }}" alt="floDl" class="logo-img"></a>
@@ -92,8 +98,8 @@
       <svg viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
     </button>
     <div class="nav-links">
-      <a href="{{ '/guide/' | relative_url }}" {% if page.url contains '/guide' %}class="active"{% endif %}>Guide</a>
-      <a href="{{ '/guide/pytorch/migration' | relative_url }}">PyTorch &rarr; Rust</a>
+      <a href="{{ guide_current | append: '/' | relative_url }}" {% if page.url contains '/guide' %}class="active"{% endif %}>Guide</a>
+      <a href="{{ guide_current | append: '/pytorch/migration' | relative_url }}">PyTorch &rarr; Rust</a>
       <div class="nav-dropdown{% if page.url == '/benchmark' or page.url == '/ddp-benchmark' %} active{% endif %}">
         <span>Benchmarks &#9662;</span>
         <div class="nav-dropdown-menu">
@@ -122,7 +128,7 @@
     <a href="https://github.com/flodl-labs/flodl">GitHub</a>
     <a href="https://docs.rs/flodl">API Docs</a>
     <a href="https://crates.io/crates/flodl">crates.io</a>
-    <a href="{{ '/guide/' | relative_url }}">Guide</a>
+    <a href="{{ guide_current | append: '/' | relative_url }}">Guide</a>
     <a href="{{ '/benchmark' | relative_url }}">Solo Benchmark</a>
     <a href="{{ '/ddp-benchmark' | relative_url }}">DDP Benchmark</a>
     <a href="{{ '/blog/' | relative_url }}">Blog</a>

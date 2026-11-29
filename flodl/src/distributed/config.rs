@@ -504,6 +504,13 @@ pub struct TrainerConfig<M: Module> {
     /// since parameters are `f32` on every rank either way. Each rank
     /// reports the precision it runs.
     pub precision_fallback: bool,
+    /// Train on this one device (default `None`: chosen automatically).
+    /// Unset, two or more GPUs fan out to one process each, and a
+    /// single-device run takes the first usable GPU, then the Apple GPU
+    /// (`Device::MPS`), then the CPU. Set, the run is pinned to that
+    /// device with no fan-out; a device that cannot run is an error.
+    /// Ignored on a cluster rank.
+    pub device: Option<crate::tensor::Device>,
     /// Device-resident sample pool on rank workers (default `true`):
     /// leftover VRAM retains samples after the first training step so
     /// later epochs gather them on device instead of re-uploading them.
@@ -732,6 +739,7 @@ impl<M: Module> TrainerConfig<M> {
             max_grad_norm: None,
             precision: crate::nn::Precision::F32,
             precision_fallback: false,
+            device: None,
             vram_pool: crate::data::vram_pool::VRAM_POOL_DEFAULT,
             profile_graph: false,
             augment: 1,
@@ -906,6 +914,11 @@ impl<M: Module> TrainerConfig<M> {
     /// precision (see [`Self::precision_fallback`]).
     pub fn precision_fallback(mut self, fallback: bool) -> Self {
         self.precision_fallback = fallback;
+        self
+    }
+    /// Pin the run to one device (see [`Self::device`]).
+    pub fn device(mut self, device: crate::tensor::Device) -> Self {
+        self.device = Some(device);
         self
     }
     /// Set the periodic checkpoint cadence (in epochs).

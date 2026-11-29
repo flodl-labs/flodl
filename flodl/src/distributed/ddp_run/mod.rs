@@ -516,6 +516,17 @@ pub struct DdpRunConfig {
     /// since parameters are `f32` on every rank either way. Each rank
     /// reports the precision it runs.
     pub precision_fallback: bool,
+    /// Train on this one device (default `None`: chosen automatically).
+    ///
+    /// Left unset, a run with two or more GPUs fans out to one process
+    /// per GPU, and a single-device run takes the first usable GPU, then
+    /// the Apple GPU ([`Device::MPS`](crate::tensor::Device)) when there
+    /// is one, then the CPU. Setting it pins the run to that device and
+    /// turns the fan-out off, which is also how to keep a run on the CPU
+    /// of a machine that has a GPU. A device that cannot run is an error,
+    /// not a fallback. Ignored on a cluster rank, whose device the
+    /// cluster assigns.
+    pub device: Option<crate::tensor::Device>,
     /// Enable the device-resident sample pool on rank workers: leftover
     /// VRAM (measured after the first training step) retains samples so
     /// later epochs gather them on device instead of re-uploading them.
@@ -761,6 +772,7 @@ impl DdpRunConfig {
             max_grad_norm: None,
             precision: crate::nn::Precision::F32,
             precision_fallback: false,
+            device: None,
             vram_pool: crate::data::vram_pool::VRAM_POOL_DEFAULT,
             profile_graph: false,
             augment: 1,
@@ -1019,6 +1031,12 @@ impl DdpRunConfig {
     /// precision (see [`Self::precision_fallback`]).
     pub fn with_precision_fallback(mut self, fallback: bool) -> Self {
         self.precision_fallback = fallback;
+        self
+    }
+
+    /// Pin the run to one device (see [`Self::device`]).
+    pub fn with_device(mut self, device: crate::tensor::Device) -> Self {
+        self.device = Some(device);
         self
     }
 

@@ -449,4 +449,4 @@ it, rerun, and please report the card, the ROCm version and the backtrace.
 
 ---
 
-Previous: [Mac / Apple Silicon](mac-apple-silicon.md)
+Previous: [AMD GPUs (ROCm)](amd-rocm.md)

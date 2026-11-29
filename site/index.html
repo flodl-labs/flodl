@@ -4,6 +4,7 @@ title: flodl
 description: "A Rust deep learning framework on libtorch. Fluent graph API, heterogeneous multi-GPU DDP that beats published baselines, up to 31% faster than PyTorch. One curl to try it."
 last_modified_at: 2026-04-28T21:22:12+02:00
 ---
+{%- assign guide_current = '/guide/' | append: site.data.guide_versions.current -%}
 
 <section class="hero">
   <img src="{{ '/assets/images/logo.png' | relative_url }}?v={{ site.data.asset_hashes['/assets/images/logo.png'] }}" alt="floDl" class="hero-logo">
@@ -75,7 +76,7 @@ last_modified_at: 2026-04-28T21:22:12+02:00
   </script>
 
   <div class="cta-row" style="margin-top: 1.2rem;">
-    <a href="{{ '/guide/' | relative_url }}" class="btn btn-primary">Get Started</a>
+    <a href="{{ guide_current | append: '/' | relative_url }}" class="btn btn-primary">Get Started</a>
     <a href="https://github.com/flodl-labs/flodl" target="_blank" class="btn btn-outline">
       <svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       View on GitHub
@@ -98,17 +99,17 @@ last_modified_at: 2026-04-28T21:22:12+02:00
     <div class="wyg-card">
       <h3>1. Install the CLI</h3>
       <p>One curl, zero Rust on your host. <code>fdl</code> auto-detects your GPU, downloads the matching libtorch, and scaffolds a Docker-ready project.</p>
-      <p><a href="{{ '/guide/cli/install' | relative_url }}">fdl reference &rarr;</a></p>
+      <p><a href="{{ guide_current | append: '/cli/install' | relative_url }}">fdl reference &rarr;</a></p>
     </div>
     <div class="wyg-card">
       <h3>2. Let an AI port it</h3>
       <p>Drop your PyTorch script into your AI coding assistant. In Claude Code, run <code>/port</code>. In any other tool, point the agent at the skill guide. The skill reads the source, classifies each block (model, data, training, DDP), maps to flodl, and writes a complete Rust project.</p>
-      <p><a href="{{ '/guide/pytorch/porting' | relative_url }}">Porting guide &rarr;</a></p>
+      <p><a href="{{ guide_current | append: '/pytorch/porting' | relative_url }}">Porting guide &rarr;</a></p>
     </div>
     <div class="wyg-card">
       <h3>3. See the full mapping</h3>
       <p>Every PyTorch module, loss, optimizer, scheduler, and training pattern mapped to its flodl equivalent. For the hands-on reader.</p>
-      <p><a href="{{ '/guide/pytorch/migration' | relative_url }}">PyTorch migration &rarr;</a></p>
+      <p><a href="{{ guide_current | append: '/pytorch/migration' | relative_url }}">PyTorch migration &rarr;</a></p>
     </div>
   </div>
 
@@ -183,7 +184,7 @@ cargo build</pre>
   </div>
 
   <p style="margin-top: 1.2rem;">
-    <a href="{{ '/guide/cli/install' | relative_url }}#1-standalone-no-project-required" class="btn btn-outline" style="font-size: 14px;">
+    <a href="{{ guide_current | append: '/cli/install' | relative_url }}#1-standalone-no-project-required" class="btn btn-outline" style="font-size: 14px;">
       Standalone reference &rarr;
     </a>
     <a href="https://crates.io/crates/flodl-cli" target="_blank" class="btn btn-outline" style="font-size: 14px;">
@@ -266,7 +267,7 @@ commands:
   </div>
 
   <p style="margin-top: 1.2rem;">
-    <a href="{{ '/guide/graph-builder' | relative_url }}" class="btn btn-outline" style="font-size: 14px;">
+    <a href="{{ guide_current | append: '/graph-builder' | relative_url }}" class="btn btn-outline" style="font-size: 14px;">
       Graph builder reference &rarr;
     </a>
   </p>
@@ -393,7 +394,7 @@ commands:
     <a href="{{ '/ddp-benchmark' | relative_url }}" class="btn btn-outline" style="font-size: 14px;">
       DDP benchmark report &rarr;
     </a>
-    <a href="{{ '/guide/ddp/reference' | relative_url }}" class="btn btn-outline" style="font-size: 14px;">
+    <a href="{{ guide_current | append: '/ddp/reference' | relative_url }}" class="btn btn-outline" style="font-size: 14px;">
       DDP reference &rarr;
     </a>
   </p>

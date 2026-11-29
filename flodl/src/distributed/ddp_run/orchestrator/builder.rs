@@ -489,6 +489,15 @@ where
         self
     }
 
+    /// Train on this one device instead of the one chosen automatically
+    /// (see [`DdpRunConfig::device`]). Turns the multi-GPU fan-out off;
+    /// `.device(Device::CPU)` keeps a run on the CPU of a machine that
+    /// has a GPU.
+    pub fn device(mut self, device: crate::tensor::Device) -> Self {
+        self.config = self.config.with_device(device);
+        self
+    }
+
     /// Augmentation multiplicity (see [`DdpRunConfig::augment`]).
     pub fn augment(mut self, k: usize) -> Self {
         self.config = self.config.with_augment(k);

@@ -818,7 +818,6 @@ def emit_redirects(current):
             f.write(f"permalink: {bare}\n")
             f.write(f"redirect_to: {permalink}\n")
             f.write("sitemap: false\n")
-            f.write("noindex: true\n")
             f.write("---\n")
         written += 1
         emitted.add(name)
@@ -832,7 +831,6 @@ def emit_redirects(current):
         f.write("permalink: /guide/\n")
         f.write(f"redirect_to: /guide/{current}/\n")
         f.write("sitemap: false\n")
-        f.write("noindex: true\n")
         f.write("---\n")
 
     # A page dropped from the current series leaves a redirect behind that now

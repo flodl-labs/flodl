@@ -148,7 +148,8 @@ impl DdpHandle {
     /// programmatic `cfg.cluster`, or this process IS a spawned rank/relay
     /// child re-entering the user binary); `detect_gpus()` returns <2; or
     /// compiled `cfg(test)` (flodl's own tests use `Ddp::wrap`). `detect_gpus()`
-    /// respects `CUDA_VISIBLE_DEVICES`. Shared by `launch` + `into_worker`.
+    /// respects `CUDA_VISIBLE_DEVICES`. Shared by `launch` + `into_worker`,
+    /// which skip it when the run is pinned to a device.
     fn maybe_auto_promote() -> Result<()> {
         #[cfg(not(test))]
         {
@@ -270,7 +271,9 @@ impl DdpHandle {
         // `detect_gpus()` respects `CUDA_VISIBLE_DEVICES`, so production
         // callers that want to scope down also have that lever.
         Self::maybe_model_sig_probe(&model_factory)?;
-        Self::maybe_auto_promote()?;
+        if config.device.is_none() {
+            Self::maybe_auto_promote()?;
+        }
         crate::distributed::ddp_run::check_epoch_geometry(
             crate::distributed::ddp_run::pick_space(dataset.len(), config.augment),
             batch_size,
@@ -621,11 +624,9 @@ impl DdpHandle {
             }
         }
 
-        let devices = crate::tensor::usable_gpu_devices();
-
-        // Single-GPU fallback: run on main thread, no coordinator.
-        if devices.len() < 2 {
-            let dev = devices.first().copied().unwrap_or(Device::CPU);
+        // Single-device run on the main thread, no coordinator: a pinned
+        // device, or fewer than two GPUs.
+        if let Some(dev) = super::single_host::single_device(config.device)? {
             super::single_host::warn_dashboard_unwritten(&config);
             let scheduler = scheduler_fn.map(|f| f(1));
             // Single-device path uses the rank callbacks minus the outer
@@ -723,7 +724,9 @@ impl DdpHandle {
         T: Fn(&M, &[Tensor]) -> Result<Variable> + Send + Sync + 'static,
     {
         Self::maybe_model_sig_probe(&model_factory)?;
-        Self::maybe_auto_promote()?;
+        if config.device.is_none() {
+            Self::maybe_auto_promote()?;
+        }
         crate::distributed::ddp_run::check_epoch_geometry(
             crate::distributed::ddp_run::pick_space(dataset.len(), config.augment),
             batch_size,
@@ -823,9 +826,7 @@ impl DdpHandle {
 
         // Single-device fallback: no coordinator, cooperative loop over a bare
         // GpuWorker. Mirrors `launch`'s single-GPU branch.
-        let devices = crate::tensor::usable_gpu_devices();
-        if devices.len() < 2 {
-            let dev = devices.first().copied().unwrap_or(Device::CPU);
+        if let Some(dev) = super::single_host::single_device(config.device)? {
             super::single_host::warn_dashboard_unwritten(&config);
             let scheduler = scheduler_fn.map(|f| f(1));
             let RankCallbacks {

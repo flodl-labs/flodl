@@ -642,6 +642,9 @@ at the default scale and finds its level again within a few steps.
 Parameters, gradients, averaging and checkpoints stay f32, and the trainer
 evaluates in f32 so the metric means the same thing with and without it.
 
+Both reduced precisions run on NVIDIA, AMD and Apple (`Device::MPS`)
+GPUs.
+
 Whether it helps depends on the model and the card. Measured on one small
 transformer (OLMo, 1M tokens) and one small convolutional model
 (ResNet-20), training time in bf16 against f32:

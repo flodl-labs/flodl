@@ -9,13 +9,15 @@ distributed rewrite, then the 0.5.0 CLI maturity pass.
 
 ## Upgrading to floDl 0.9.0 (the run's artifact is the consensus)
 
-0.9.0 makes the checkpoint bundle the run's canonical artifact — the
+0.9.0 makes the checkpoint bundle the run's canonical artifact: the
 model your callbacks receive, your evals score, and a clean end writes
-is now provably the same consensus — and grows the observability plane
+is now the same consensus. It also adds the Apple GPU as a device,
+mixed precision as a trainer setting, and a larger observability plane
 (graph timing heat maps, the rebuilt forensic timeline, live AMD
 metrics, the `fdl ui` operations page). Most of the surface is
-additive; the breaks concentrate in the distributed layer's config
-structs and one worker API.
+additive. The compile breaks concentrate in the `Device` enum, the
+distributed layer's config structs and one worker API; the behavior
+changes are runs that now fail where they exited 0, and `NAdam`.
 
 ### TL;DR
 
@@ -23,8 +25,11 @@ structs and one worker API.
 |---|---|
 | `ClusterWorker::run_until_shutdown` returns `Result<()>` | Code binding its old `Option<ParamSnapshot>` stops compiling. The run's final model is the consensus bundle on disk. |
 | New pub fields on config / data structs | Struct **literals** need the new field (or `..Default::default()`); builder and setter users are untouched. |
+| `Device` gained `MPS` | Exhaustive `match`es on `Device` need an arm. On a Mac, `Trainer::run` now trains on the Apple GPU. |
+| A failed run fails | A run that went NaN, stopped before its last epoch, or could not write its final checkpoint returns an error and a non-zero exit. Scripts that relied on exit 0 see the failure. |
+| `NAdam` follows PyTorch's update rule | A `NAdam` run trains on a different trajectory than under 0.8.0. No code change. |
 | `TrendGuard` → `LevelGuard`, `MsfGuard` → `GrowthGuard` | Nothing now: deprecated aliases keep the old names compiling. The deep `ddp_run::convergence::` paths are gone; ddp-bench's `--guard trend\|msf` spellings fail fast — use `level` / `growth`. |
-| Managed-tier `TrainedState` comes back empty | Set `.save_path(stem)` and read the bundle; the cooperative tier's `finish()` is unchanged. |
+| On a multi-GPU or cluster run, the managed tier's `TrainedState` comes back empty | Set `.save_path(stem)` and read the bundle; the cooperative tier's `finish()` is unchanged. |
 | Cluster wire version bumped (4 → 6) | Every box in one cohort must run the same flodl. |
 | MSRV: flodl **1.90**, flodl-hf **1.95** | flodl-hf users: `rustup update`. Core flodl's floor went down. |
 
@@ -69,6 +74,8 @@ unaffected.
 | Struct | New field | Why |
 |---|---|---|
 | `TrainerConfig` / `DdpRunConfig` / `WorkerConfig` | `profile_graph: bool` | The timing heat map's data plane (see below). |
+| `TrainerConfig` / `DdpRunConfig` / `WorkerConfig` | `precision`, `precision_fallback` | Mixed-precision training as a trainer setting. |
+| `TrainerConfig` / `DdpRunConfig` | `device: Option<Device>` | Pins a run to one device (`None` keeps the automatic choice). |
 | `ClusterCoordinatorConfig` | `consensus_checkpoint_fn` | The controller-side consensus checkpoint callback. |
 | `AveragedParams` | `realized: bool` | Distinguishes a realized consensus from a keep-local round. |
 | `ModelSchema` | `f32_buffer_idx: Vec<usize>` | Bundles carry the f32 buffer subset (a non-f32 buffer no longer silently disables consensus checkpoints). Old bundles still load. **`tensor_count()` changed meaning**: params + the f32 buffer subset, no longer params + all buffers. |
@@ -91,6 +98,48 @@ Two questions used to share `is_cuda()`:
 There is no `mps` Cargo feature. `mps_available()` is the runtime
 query, and creating a `Device::MPS` tensor on a host with no MPS backend
 fails inside libtorch.
+
+One behavior change rides with it: on a Mac whose libtorch has the MPS
+backend, `Trainer::run` now trains on the Apple GPU where it trained on
+the CPU. `.device(Device::CPU)` on the builder (or `TrainerConfig`)
+keeps a run on the CPU.
+
+### A failed run fails
+
+Four outcomes ended with exit code 0 in 0.8.0 and are errors now. They
+reach `DdpHandle::join`, `Trainer::run` and the process exit code:
+
+- **A model that went NaN or infinite.** Each rank fails at the first
+  sync where a norm is not finite. Before, the guards read the dead
+  model as converged and the run averaged it to the end.
+- **A cluster run that stops before its last epoch**, for example
+  because a host was lost. An explicit `DdpHandle::shutdown` stays a
+  clean cancel.
+- **A final checkpoint that could not be written** (the model or its
+  meta), with `save_path` set. An earlier failed write that a later
+  bundle replaced stays a warning.
+- **A `resume_from` whose meta cannot be read.**
+
+Nothing to change in code. A wrapper script or a CI job that treated
+exit 0 as "it ran" will now see these.
+
+One related change on a single device: `save_path` and `resume_from`
+were ignored below two GPUs. They are honored now, so such a run writes
+its bundle and resumes where it stopped.
+
+### `NAdam` and `RAdam` follow PyTorch's update rule
+
+`NAdam` used a constant momentum coefficient where PyTorch's follows a
+schedule (`momentum_decay`, default `4e-3`), so a recipe ported from
+PyTorch trained on a different trajectory. It now matches, and the old
+form is gone: a `NAdam` run under 0.9.0 differs from the same run under
+0.8.0, including one resumed across the upgrade. `RAdam` moved its `eps`
+to where PyTorch adds it, which only shows with a large `eps`. State
+files are unchanged and still load.
+
+Every optimizer also sums its update in a different order than before
+(batched kernels), so a seeded run differs from an 0.8.0 one in the
+last bits.
 
 ### The convergence guards are named for what they measure
 
@@ -120,6 +169,14 @@ paths; the deep `flodl::distributed::ddp_run::convergence::TrendGuard`
 - **Graph profiling on CUDA now times execution, not the launch**
   (device-side events; readings resolve one pass behind). If you pinned
   profile numbers anywhere, expect them to grow to the true cost.
+- **The ROCm container runs ROCm 10.2 by default.** If you call
+  `docker compose` directly, the build argument is `ROCM_BASE_TAG` (a
+  full tag) in place of `ROCM_VERSION`. Through `fdl` nothing changes,
+  and `ROCM_VERSION=<x.y> fdl ...` picks another runtime for one run.
+- **The compose services share one cargo cache** (`.cargo-cache`,
+  `.cargo-git`). The old per-service directories can be removed.
+- **floDl is dual-licensed, MIT OR Apache-2.0**, from this release on.
+  Earlier releases remain MIT.
 
 ### Minimum Rust: flodl 1.90, flodl-hf 1.95
 
@@ -138,7 +195,9 @@ flodl's moves only with its own dependencies.
 `CONTROL_PROTOCOL_VERSION` went 4 → 6 (the graph-timings frame and the
 consensus-eval arm ride the control wire, and the accept reply carries
 the run's arguments). As always, a mixed cohort refuses at the
-handshake, named. **Upgrade every box in a cohort together.**
+handshake, named. **Upgrade every box in a cohort together.** The same
+holds for `fdl publish` and its workers: the manifest gained a
+`digest:` field that a 0.8.0 worker rejects.
 
 ---
 

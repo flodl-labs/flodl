@@ -530,6 +530,9 @@ impl Trainer {
         b = b
             .precision(cfg.precision)
             .precision_fallback(cfg.precision_fallback);
+        if let Some(device) = cfg.device {
+            b = b.device(device);
+        }
         if let Some(t) = cfg.max_failure {
             b = b.max_failure(t);
         }
