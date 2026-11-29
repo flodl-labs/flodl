@@ -149,6 +149,9 @@ if [ -n "$PROMOTE" ]; then
     if grep -q '^Commit:.*(dirty)' "$SRC/report.txt"; then
         echo "WARNING: this run measured uncommitted sources; its commit does not name them" >&2
     fi
+    if grep -q '^cuBLAS:.*MISMATCH' "$SRC/report.txt"; then
+        echo "WARNING: the two sides ran different cuBLAS builds; the deltas include the libraries" >&2
+    fi
     if grep -q '^Rounds: *1 ' "$SRC/report.txt"; then
         echo "WARNING: this run has a single round; publication runs use 'fdl bench publish'" >&2
     fi
@@ -162,6 +165,13 @@ if [ -n "$PROMOTE" ]; then
     echo "    commit that directory to publish the raw data with the results"
     exit 0
 fi
+
+# PyTorch runs on the libraries its own wheel ships. The image's
+# LD_LIBRARY_PATH (libtorch and the CUDA toolkit, there for the Rust side)
+# outranks a wheel's RUNPATH, so an inherited value makes pip's libcublas load
+# the toolkit's libcublasLt: a cuBLAS build PyTorch does not ship, and one
+# that differs from the shipped build by tens of percent on some models.
+pytorch() { env -u LD_LIBRARY_PATH python3 "$@"; }
 
 if [ "$CPU_MODE" -eq 1 ]; then
     MODE="cpu"
@@ -181,6 +191,29 @@ echo ""
 echo "=== Building flodl benchmarks (release, $MODE) ==="
 cargo build --manifest-path "$SCRIPT_DIR/Cargo.toml" --release $CARGO_FEATURES 2>&1
 echo ""
+
+# --- cuBLAS parity ---
+# Both sides must run the same cuBLAS for the comparison to be about the
+# frameworks. Each side reports what its own process loaded. A libtorch built
+# from source links the toolkit's cuBLAS, so a difference is possible by
+# construction: it is reported, here and in the report, rather than refused.
+BLAS_INFO=""
+if [ "$CPU_MODE" -eq 0 ]; then
+    FLODL_BLAS=$("$SCRIPT_DIR/target/release/flodl-bench" --loaded-blas 2>/dev/null \
+        | xargs -r python3 "$SCRIPT_DIR/python/blas_id.py" || true)
+    PYTORCH_BLAS=$(pytorch "$SCRIPT_DIR/python/blas_id.py" --pytorch 2>/dev/null || true)
+    FLODL_BLAS_VER="${FLODL_BLAS%% *}"
+    PYTORCH_BLAS_VER="${PYTORCH_BLAS%% *}"
+    BLAS_INFO="cuBLAS:   flodl ${FLODL_BLAS_VER:-unknown} | PyTorch ${PYTORCH_BLAS_VER:-unknown}"
+    if [ -z "$FLODL_BLAS_VER" ] || [ "$FLODL_BLAS_VER" != "$PYTORCH_BLAS_VER" ]; then
+        BLAS_INFO="$BLAS_INFO | MISMATCH: the two sides run different cuBLAS builds"
+        echo "WARNING: cuBLAS differs between the two sides; the comparison measures the libraries too"
+    fi
+    echo "=== $BLAS_INFO ==="
+    echo "    flodl:   ${FLODL_BLAS#* }"
+    echo "    PyTorch: ${PYTORCH_BLAS#* }"
+    echo ""
+fi
 
 # --- Detect WSL ---
 IS_WSL=0
@@ -247,7 +280,7 @@ fi
 # --- GPU warmup ---
 if [ "$CPU_MODE" -eq 0 ]; then
     echo "=== GPU warmup (${WARMUP_SECS}s, stabilizing clocks + thermals) ==="
-    python3 -c "
+    pytorch -c "
 import torch, time
 if torch.cuda.is_available():
     d = torch.device('cuda')
@@ -287,11 +320,11 @@ run_python_round() {
     echo "--- PyTorch (Python) round $1 ---"
     cd "$SCRIPT_DIR/python"
     if [ "$CPU_MODE" -eq 1 ]; then
-        CUDA_VISIBLE_DEVICES="" python3 run_all.py --json \
+        CUDA_VISIBLE_DEVICES="" pytorch run_all.py --json \
             "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" \
             > "$ROUND_DIR/pytorch_r${1}.json" 2>/dev/stderr
     else
-        python3 run_all.py --json \
+        pytorch run_all.py --json \
             "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" \
             > "$ROUND_DIR/pytorch_r${1}.json" 2>/dev/stderr
     fi
@@ -339,7 +372,7 @@ REPORT_FILE="$RUN_DIR/report.txt"
 # Collect metadata for the report header.
 FLODL_VERSION=$(cargo metadata --manifest-path "$WORKSPACE/flodl/Cargo.toml" --no-deps --format-version 1 2>/dev/null \
     | python3 -c "import sys,json; print(json.load(sys.stdin)['packages'][0]['version'])" 2>/dev/null || echo "unknown")
-PYTORCH_VERSION=$(python3 -c "import torch; print(torch.__version__)" 2>/dev/null || echo "unknown")
+PYTORCH_VERSION=$(pytorch -c "import torch; print(torch.__version__)" 2>/dev/null || echo "unknown")
 RUSTC_VERSION=$(rustc --version 2>/dev/null || echo "unknown")
 COMMIT_SHA=$(git -C "$WORKSPACE" rev-parse --short HEAD 2>/dev/null || echo "unknown")
 # A report from uncommitted sources says so: its commit does not name
@@ -353,7 +386,7 @@ if [ "$CPU_MODE" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
     GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | xargs)
     DRIVER_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | xargs)
     CUDA_VERSION=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | xargs)
-    CUDA_RT=$(python3 -c "import torch; print(torch.version.cuda)" 2>/dev/null || echo "unknown")
+    CUDA_RT=$(pytorch -c "import torch; print(torch.version.cuda)" 2>/dev/null || echo "unknown")
     GPU_INFO="GPU:      $GPU_NAME | Driver $DRIVER_VERSION | CUDA $CUDA_RT"
     if [ "$CLOCKS_LOCKED" -eq 1 ]; then
         GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz"
@@ -374,6 +407,7 @@ fi
     echo "PyTorch:  $PYTORCH_VERSION"
     echo "Rust:     $RUSTC_VERSION"
     echo "$GPU_INFO"
+    [ -n "$BLAS_INFO" ] && echo "$BLAS_INFO"
     echo "Rounds:   $ROUNDS | Warmup: ${WARMUP_SECS}s"
     echo ""
     echo "$COMPARISON_HEADER"
