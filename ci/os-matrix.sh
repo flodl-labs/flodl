@@ -811,6 +811,10 @@ group "flodl CPU test suite"
 # note above) -- and `--skip leakcheck` mirrors `fdl test` (serial
 # global-counter tests that fail under the parallel runner). The
 # libtorch env is already exported from the variant this leg installed.
+# The MPS tests return early where the device is absent, and an early
+# return reports "ok". This runner has an Apple GPU, so here a missing
+# device has to fail (see `test_mps_device`).
+[ "$HOST" = macos-aarch64 ] && export FLODL_REQUIRE_MPS=1
 cargo test -p flodl-sys -p flodl --lib -- --skip leakcheck \
     || fail "$HOST: flodl CPU test suite"
 pass "$HOST ran the flodl CPU suite natively"

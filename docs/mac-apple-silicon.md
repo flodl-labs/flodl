@@ -237,9 +237,11 @@ python3 flodl-hf/examples/plot_mps_bench.py mps-tinybert.csv \
 
 `test-mps` runs the tests whose names contain `test_mps`: the MPS
 forward/backward, the resident and streaming DataLoader, graph
-profiling, and synchronize-when-absent. The filter is `test_mps`, not
-`mps_`, which also matches unrelated `clamps_*` tests. Where MPS is
-absent those tests return without failing.
+profiling, an `f16-mixed` scaler step, a `bf16-mixed` forward, and
+synchronize-when-absent. The filter is `test_mps`, not `mps_`, which
+also matches unrelated `clamps_*` tests. Where MPS is absent those
+tests return without failing; set `FLODL_REQUIRE_MPS=1` to make a
+missing device a failure instead, as the macOS CI leg does.
 
 `bert-mps-bench` prints a CSV (device, batch size, sequence length,
 median milliseconds per step, examples per second). Each reported

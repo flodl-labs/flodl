@@ -32,7 +32,7 @@ fn test_simple_gradient() {
 /// the gradient when the device is really there.
 #[test]
 fn test_mps_forward_backward() {
-    if !crate::tensor::mps_available() {
+    if crate::tensor::test_mps_device().is_none() {
         return;
     }
 

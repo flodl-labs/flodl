@@ -105,7 +105,7 @@ fn test_profiling_basic() {
 /// events. Skips where MPS is absent.
 #[test]
 fn test_mps_profiling_synchronizes_around_the_host_clock() {
-    if !crate::tensor::mps_available() {
+    if crate::tensor::test_mps_device().is_none() {
         return;
     }
     let dev = crate::tensor::Device::MPS;

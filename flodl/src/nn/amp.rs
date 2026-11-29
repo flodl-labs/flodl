@@ -555,6 +555,72 @@ mod tests {
         assert_eq!(scaler.scale_factor(), 65536.0);
     }
 
+    /// One f16 step on MPS: scaled loss, unscale, step. The fused unscale
+    /// kernel has no MPS registration, so this is the path through the
+    /// shim's ordinary-op fallback, and the result must match it: true
+    /// gradients back, the bad one found.
+    #[test]
+    fn test_mps_f16_scaler_unscales_and_finds_a_bad_gradient() {
+        let Some(dev) = crate::tensor::test_mps_device() else {
+            return;
+        };
+        let on = |values: &[f32]| Parameter {
+            variable: Variable::new(
+                Tensor::from_f32(values, &[values.len() as i64], dev).unwrap(),
+                true,
+            ),
+            name: "w".into(),
+        };
+        let mut scaler = GradScaler::new();
+        let p = on(&[1.0, 2.0]);
+        let loss = Precision::F16Mixed.run(dev, || p.variable.mul(&p.variable)?.sum());
+        scaler.scale(&loss.unwrap()).unwrap().backward().unwrap();
+        let params = [p.clone()];
+        let mut stepped = false;
+        let ok = scaler
+            .step(&params, &mut || {
+                stepped = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(ok && stepped, "finite gradients step");
+        assert_eq!(
+            p.variable.grad().unwrap().to_f32_vec().unwrap(),
+            vec![2.0, 4.0]
+        );
+        scaler.update();
+
+        let bad = on(&[1.0]);
+        let loss = bad
+            .variable
+            .mul_scalar(f64::INFINITY)
+            .unwrap()
+            .sum()
+            .unwrap();
+        scaler.scale(&loss).unwrap().backward().unwrap();
+        assert!(
+            !scaler.unscale_(&[bad]).unwrap(),
+            "an inf gradient is found"
+        );
+        scaler.update();
+        assert_eq!(scaler.scale_factor(), 32768.0);
+    }
+
+    /// `Bf16Mixed` is declared native on MPS: a bf16 autocast forward
+    /// has to run there and give the f32 answer.
+    #[test]
+    fn test_mps_bf16_forward_runs() {
+        let Some(dev) = crate::tensor::test_mps_device() else {
+            return;
+        };
+        let x = Variable::new(Tensor::from_f32(&[0.5; 8], &[2, 4], dev).unwrap(), false);
+        let w = Variable::new(Tensor::from_f32(&[0.25; 8], &[4, 2], dev).unwrap(), true);
+        let y = Precision::Bf16Mixed
+            .run(dev, || x.matmul(&w)?.sum())
+            .unwrap();
+        assert!((y.item().unwrap() - 2.0).abs() < 1e-2);
+    }
+
     #[test]
     fn one_bad_gradient_among_many_skips_the_step_and_backs_the_scale_off() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {

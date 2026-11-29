@@ -388,9 +388,6 @@ fn libtorch_checkout(start: &Path) -> PathBuf {
     }
 }
 
-/// `.active`, or `.active.<case>` when `FDL_LIBTORCH_CASE` is set.
-/// Same pointer [`libtorch::detect::read_active`] reads, so the walk
-/// stops on the file that function will actually open.
 /// Drop `.` components so a relative `./libtorch/...` joined onto the
 /// checkout does not leave `root/./libtorch` in `LIBTORCH_PATH` or the
 /// macOS rpath.
@@ -400,6 +397,9 @@ fn normalize_path(path: &Path) -> PathBuf {
         .collect()
 }
 
+/// `.active`, or `.active.<case>` when `FDL_LIBTORCH_CASE` is set: the
+/// pointer `libtorch::detect::read_active` reads, so the walk stops on
+/// the file that function will open.
 fn active_pointer_name() -> String {
     match std::env::var("FDL_LIBTORCH_CASE") {
         Ok(case) if !case.trim().is_empty() => format!(".active.{}", case.trim()),
@@ -2369,9 +2369,7 @@ mod tests {
         let nested = s.path().join("flodl-hf/examples");
         std::fs::create_dir_all(&nested).unwrap();
 
-        assert_eq!(libtorch_checkout(&nested), s.path());
-        assert_eq!(libtorch_checkout(s.path()), s.path());
-
+        // The lock first: the walk reads `FDL_LIBTORCH_CASE`.
         let _guard = env_lock();
         let saved_lt = std::env::var_os("LIBTORCH_PATH");
         let saved_rustflags = std::env::var_os("RUSTFLAGS");
@@ -2381,6 +2379,7 @@ mod tests {
             std::env::remove_var("RUSTFLAGS");
             std::env::remove_var("FDL_LIBTORCH_CASE");
         }
+        let (from_nested, from_root) = (libtorch_checkout(&nested), libtorch_checkout(s.path()));
         let env = libtorch_env(&nested).unwrap();
         unsafe {
             match saved_lt {
@@ -2396,6 +2395,8 @@ mod tests {
                 None => std::env::remove_var("FDL_LIBTORCH_CASE"),
             }
         }
+        assert_eq!(from_nested, s.path());
+        assert_eq!(from_root, s.path());
         let variant = s.path().join("libtorch/precompiled/cpu-macos");
         let lib = variant.join("lib");
         let path = env

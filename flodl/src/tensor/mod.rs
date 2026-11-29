@@ -1733,6 +1733,24 @@ pub fn test_device() -> Device {
     dev
 }
 
+/// The MPS device for a test, or `None` where there is none and the test
+/// should return.
+///
+/// A test that returns early reports "ok", so a host that is expected to
+/// have MPS sets `FLODL_REQUIRE_MPS`: a missing device is then a failure
+/// instead of a skip. The macOS CI leg sets it.
+#[cfg(test)]
+pub fn test_mps_device() -> Option<Device> {
+    if mps_available() {
+        return Some(Device::MPS);
+    }
+    assert!(
+        std::env::var_os("FLODL_REQUIRE_MPS").is_none(),
+        "FLODL_REQUIRE_MPS is set but this process has no MPS device"
+    );
+    None
+}
+
 /// Returns `TensorOptions` for tests (Float32 on `test_device()`).
 #[cfg(test)]
 pub fn test_opts() -> TensorOptions {

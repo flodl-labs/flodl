@@ -330,7 +330,7 @@ fn test_device_aware_loading() {
 /// with an MPS index. Skips where MPS is absent.
 #[test]
 fn test_mps_resident_batches_arrive_on_device() {
-    if !crate::tensor::mps_available() {
+    if crate::tensor::test_mps_device().is_none() {
         return;
     }
     let dev = Device::MPS;
@@ -363,7 +363,7 @@ fn test_mps_resident_batches_arrive_on_device() {
 /// CPU tensors through. Skips where MPS is absent.
 #[test]
 fn test_mps_streaming_batches_arrive_on_device() {
-    if !crate::tensor::mps_available() {
+    if crate::tensor::test_mps_device().is_none() {
         return;
     }
     let dev = Device::MPS;
