@@ -9,7 +9,7 @@
 //! - **Layers**: Linear, Conv1d/Conv2d/Conv3d, ConvTranspose1d/2d/3d, MaxPool1d/2d, AvgPool1d/2d, AdaptiveMaxPool2d, AdaptiveAvgPool2d, PixelShuffle/Unshuffle, Upsample, Unfold/Fold, LayerNorm, RMSNorm, GroupNorm, BatchNorm/BatchNorm2d, InstanceNorm, Dropout/Dropout2d/AlphaDropout, Embedding/EmbeddingBag, GRUCell, GRU, LSTMCell, LSTM, MultiheadAttention, RotaryEmbedding, Bilinear, ZeroPad2d, ReflectionPad2d
 //! - **Activations**: Identity, ReLU, LeakyReLU, ELU, Sigmoid, Tanh, GELU, SiLU, Softplus, Mish, SELU, Hardswish, Hardsigmoid, PReLU, Softmax, LogSoftmax, Flatten, GaussianBlur
 //! - **Losses**: MSE, CrossEntropy, BCE, BCEWithLogits, L1, SmoothL1, KLDiv, NLL, CTC, Focal, TripletMargin, CosineEmbedding, HingeEmbedding, MarginRanking, PoissonNLL
-//! - **Optimizers**: SGD (momentum), Adam, AdamW, RMSprop, Adagrad, RAdam, NAdam -- fused Adam/AdamW uses `_fused_adamw_` on CUDA for single-kernel multi-tensor updates
+//! - **Optimizers**: SGD (momentum), Adam, AdamW, RMSprop, Adagrad, RAdam, NAdam -- on a GPU, Adam/AdamW pick between libtorch's fused and foreach kernels by tensor size ([`crate::nn::AdamKernel`])
 //! - **Schedulers**: StepDecay, Cosine, Warmup, Plateau, ExponentialLR, MultiStepLR, OneCycleLR, CyclicLR
 //! - **Gradient clipping**: `clip_grad_norm` / `clip_grad_value` -- fused clipping via foreach ops (2 kernels instead of 2N)
 //! - **Mixed precision**: [`AutocastGuard`] / [`autocast`] for automatic dtype casting, [`GradScaler`] for loss scaling, [`cast_parameters`] for dtype conversion
@@ -100,8 +100,8 @@ pub use loss::{
 pub use lstm::LSTM;
 pub use lstmcell::LSTMCell;
 pub use optim::{
-    Adagrad, AdagradBuilder, Adam, AdamBuilder, AdamW, AdamWBuilder, NAdam, Optimizer, RAdam,
-    RMSprop, RMSpropBuilder, SGD, SGDBuilder, StateKind, Stateful, migrate_optim_state_file,
+    Adagrad, AdagradBuilder, Adam, AdamBuilder, AdamKernel, AdamW, AdamWBuilder, NAdam, Optimizer,
+    RAdam, RMSprop, RMSpropBuilder, SGD, SGDBuilder, StateKind, Stateful, migrate_optim_state_file,
 };
 pub use padding::{ReflectionPad2d, ZeroPad2d};
 pub use parameter::Parameter;

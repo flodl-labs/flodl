@@ -862,6 +862,11 @@ loss.backward()?;
 opt.step()?;  // returns Result<()>
 ```
 
+PyTorch's `fused=True` and `foreach=True` on `Adam` and `AdamW` are
+`.kernel(AdamKernel::Fused)` and `.kernel(AdamKernel::Foreach)`. The
+default, `AdamKernel::Auto`, picks per tensor by size on a GPU; see
+[Adam's GPU kernels](tutorials/04-training.md#adams-gpu-kernels).
+
 ### Parameter groups
 
 ```python

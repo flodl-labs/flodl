@@ -96,7 +96,7 @@ pub use graph::{
 };
 pub use monitor::Monitor;
 pub use nn::{
-    Adagrad, AdagradBuilder, Adam, AdamBuilder, AdamW, AdamWBuilder, AdaptiveAvgPool2d,
+    Adagrad, AdagradBuilder, Adam, AdamBuilder, AdamKernel, AdamW, AdamWBuilder, AdaptiveAvgPool2d,
     AdaptiveMaxPool2d, AlphaDropout, AutocastGuard, AvgPool1d, AvgPool2d, BatchNorm, BatchNorm2d,
     Bilinear, Buffer, CaptureMode, Conv1d, Conv1dBuilder, Conv2d, Conv2dBuilder, Conv3d,
     Conv3dBuilder, ConvTranspose1d, ConvTranspose2d, ConvTranspose3d, CosineScheduler, CyclicLR,

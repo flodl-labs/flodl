@@ -129,22 +129,33 @@ Both follow PyTorch's update rule, so a recipe written for
 `torch.optim.NAdam` or `torch.optim.RAdam` carries over with the same
 hyperparameters.
 
-### Fused CUDA Optimizers
+### Adam's GPU kernels
 
-On CUDA, both `Adam` and `AdamW` automatically use `_fused_adamw_` - a
-single multi-tensor kernel that updates all parameters, gradients, and
-moment buffers in one launch. A naive implementation would require 4N
-separate kernels (one each for momentum update, variance update, bias
-correction, and parameter update, per parameter). The fused path reduces
-this to a single kernel launch for all parameters in a group.
+libtorch can run an `Adam` or `AdamW` step on a GPU in two ways: one
+fused kernel that updates every tensor in a single pass, or a handful of
+multi-tensor ("foreach") kernels that each do one cheap operation across
+all tensors. Neither wins everywhere. The fused kernel is the fastest on
+very large parameter sets and on many tiny tensors, but it has a fixed
+cost as soon as one tensor reaches 65,536 elements; the foreach kernels
+are several times faster on a few mid-sized tensors and about twice as
+slow on very large sets.
 
-This is completely automatic. `Adam::new()` and `AdamW::new()` use the
-fused path whenever parameters live on CUDA. No API changes are needed.
+By default each tensor goes to the kernel that suits it, by size, so
+there is nothing to set. The choice is yours when you want it, and it
+maps onto PyTorch's `fused=` and `foreach=`:
 
-The fused kernel also exposes `grad_scale` and `found_inf` tensor
-parameters internally, which `GradScaler` uses for integrated mixed
-precision training (see [Mixed Precision Training](#mixed-precision-training)
-below).
+```rust
+use flodl::{Adam, AdamKernel};
+
+let optimizer = Adam::new(&params, 1e-3).kernel(AdamKernel::Fused);
+```
+
+`AdamKernel::Auto` is the default, `Fused` and `Foreach` force one path.
+All three compute the same update up to float rounding, and the setting
+is not part of the saved optimizer state. The size thresholds behind
+`Auto` were measured on one card (an RTX 5060 Ti), so if a profile shows
+the optimizer step mattering on yours, try the other two. Off the GPU,
+`Auto` is the fused path.
 
 ## Gradient Clipping
 
