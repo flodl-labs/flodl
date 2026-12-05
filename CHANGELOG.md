@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`looped_transformer` example.** One transformer block applied six times with the same weights through `loop_body(..).for_n(6)`, read out after every pass, on a task a single pass cannot solve. Flags train the stacked six-block model for comparison, re-add the input before each pass through `.using()`, and the trained weights are evaluated in a longer loop than they were trained in.
+
 ### Changed
 
 - **`Adam` and `AdamW` pick their GPU kernel by tensor size, and `AdamKernel` makes the choice yours.** A step always ran libtorch's fused kernel, which has a fixed cost of about 200 µs as soon as one tensor reaches 65,536 elements: on a model with a few mid-sized matrices that made the optimizer step more than twice as slow as PyTorch's default. The default, `AdamKernel::Auto`, now sends such tensors to the foreach kernels while their total stays under 3.5M elements and keeps the fused kernel for very large sets and for many tiny tensors, where it wins. On an RTX 5060 Ti that takes a mixture-of-experts benchmark from 1.50 to 1.10 ms per step, with no model slower. `.kernel(AdamKernel::Fused)` restores the previous behaviour and `Foreach` forces the other path, matching PyTorch's `fused=` and `foreach=`. The update is the same up to float rounding, the thresholds were measured on that one card, and off the GPU nothing changes.
