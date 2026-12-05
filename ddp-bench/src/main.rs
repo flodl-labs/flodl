@@ -236,7 +236,11 @@ struct Cli {
     #[option]
     outer_lr: Option<f64>,
 
-    /// Outer momentum for slowmo/diloco. Default 0.9.
+    /// Outer momentum for slowmo/diloco. Default 0.9. On an NCCL mode each
+    /// rank adopts the stepped global outright, where cpu-async blends it
+    /// in, so the momentum acts in full: slowmo at 0.9 trailed plain
+    /// averaging on a 3-epoch ResNet-20 run, and 0.5 stayed close to it.
+    /// Start lower there.
     #[option]
     outer_mu: Option<f64>,
 
