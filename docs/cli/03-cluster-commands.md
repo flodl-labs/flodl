@@ -659,23 +659,8 @@ actually lives, which is not the container's `~/.ssh`.
 ## `fdl ui`
 
 The local operations page: one loopback web page for the project's
-farms, hardware probe, cluster run status and resolved config — the
-browser counterpart of the walk-in CLI surface — plus the first
-actions:
-
-- **the join-config wizard as a form**: fill label/door/controller,
-  Preview runs `--dry-run` and shows exactly what an apply would
-  create or update, and Apply unlocks only after a preview of exactly
-  that form state — the dry run IS the confirmation step. The applied
-  report carries the authorized_keys line and the worker yml with copy
-  buttons (cloud-init stays a file path: it embeds the private key and
-  a secret artifact is never served over HTTP);
-- **publish with the gate build streamed live**: the child's output
-  arrives line by line with the exit code at the end. One job runs at
-  a time (two concurrent publishes would race the manifest commit
-  point), a closed tab never kills the build (a publish must reach or
-  cleanly fail before its commit point), and "Follow last job" replays
-  the stream from its first line and follows live.
+farms, hardware probe, cluster run status, resolved config, publish and
+launch, with the run's live dashboard embedded.
 
 ```bash
 fdl ui                # serve on 127.0.0.1:1338 and print the URL to open
@@ -683,121 +668,8 @@ fdl ui --port 8040    # any free loopback port
 fdl ui --url          # print the URL of the ui already serving this project
 ```
 
-The URL printed at startup carries the session's token
-(`http://127.0.0.1:1338/?token=…`). Opening it gives the browser a
-session cookie and lands on the plain address. The URL stays valid for
-as long as the server runs, so a second browser, or one whose cookies
-were cleared, opens it again. When the terminal that printed it is out
-of reach, `fdl ui --url`, run in the project on the box that serves it,
-prints it again; a browser without a session is told so, and its page
-also takes the pasted token.
-
-The **run tab** is one slot whose backing follows the run's lifecycle:
-before anything answers on the dashboard port it shows the admission
-view (`fdl status`, re-probing quietly); the moment the run's live
-dashboard comes up, the same slot becomes that dashboard, reverse-
-proxied through the ui's own port — so a headless controller needs
-exactly **one** `ssh -L` forward for the whole experience, ops page
-and live dashboard together. The proxy forwards the dashboard's own
-routes verbatim to a loopback port only (the host is not configurable,
-so it cannot be aimed off-box).
-
-**The port is discovered, not typed.** A run reports where its dashboard
-bound in its own status document (`dashboard_port` in `state.json`, which
-`fdl status` also prints), so connecting to a cluster that was already
-running embeds its dashboard without anyone knowing the number. Discovery
-only ever *proposes* the port: the loopback reachability probe still
-decides, because the proxy is 127.0.0.1-only and the run may be on
-another box. When a run reports a port that nothing answers locally, the
-slot says so and gives the exact forward to run
-(`ssh -L <port>:localhost:<port> <controller>`) rather than leaving the
-operator to guess. Runs launched from the ui with `--monitor <port>` keep
-pointing the slot immediately, before any status document exists. The **history tab** is training
-history alone: the dashboards runs persisted on disk (`dashboard*.html`
-/ `timeline*.html` under the project, rustdoc lookalikes and templates
-excluded), grouped one row per run directory since artifacts sharing a
-directory are one run, filtered by space-separated terms, newest 15 by
-default, and served into the same kind of slot — which the browser list
-yields to while you are viewing one. Archive serving is double-bounded
-(the path must resolve inside the project root AND look like a run
-artifact).
-
-The **launch tab** runs the project's own configured commands (the
-`fdl.yml` `commands:` tree, under a farm overlay when one is selected —
-which is where a farm's `cluster: true` run command lives). A command
-that resolves a schema — cached `--fdl-schema` output in its own
-directory, or an inline `schema:` block — gets a **form generated from
-it**: checkboxes for bools, selects for choices, typed hints and
-defaults on everything else, and only the fields the operator actually
-sets become argv (defaults stay the binary's own). Without one the form
-degrades to a freeform args field, and the hint says which kind of
-absence it is: a `run:` command is a shell line and never grows a form,
-while a path command whose cache is stale or missing grows one after
-`fdl <cmd> --refresh-schema` (a page load never triggers that compile
-itself). **fdl's own
-options ride alongside** — verbosity (`-q` / `-v` / `-vv` / `-vvv`),
-`--gpus`, `--no-append`, `--no-prebuild` — grouped with the env select
-because they are the same fdl-level scope and, like `--env`, precede
-the command; they are no command's schema, so the form has to carry
-them or they are unreachable from the page. A **help** button runs the
-command with `--help`, which is the only way to see a schema-less
-command's surface from the browser; it streams like a launch but never
-enters the run ledger, since asking what something takes is not
-running it. Launching streams
-the run's output live through the same job machinery as publish (one
-job at a time; a closed tab never kills the run; "Follow last job"
-reconnects), a `--monitor <port>` in the args automatically points the
-run tab's dashboard slot at the run, and **each completed launch
-appends one line to the run ledger** (`.fdl/ui/runs.jsonl`: timestamp,
-duration, farm, exact argv, exit code), which is listed **beside the
-form** in a scrolling column: a command history belongs next to the
-thing that runs commands. Clicking an entry *proposes* it again — the
-recorded argv replayed verbatim behind an explicit confirm, never
-launched by the click itself. Deliberately absent: a stop button. A killed cluster
-run leaves ports held and remote ranks spinning (the rig-hygiene
-protocol exists for a reason), and a button that pretends otherwise
-would be a lie; stopping stays a deliberate act.
-
-The consoles **honour the colours the command emits**: every driven
-command runs with the conventional colour-forcing env (forwarded across
-the docker boundary, so cargo's greens and reds survive, and so `fdl
-config show` keeps its coloured keys and provenance comments), and the
-page renders that ANSI while dropping cursor-control escapes. Colour
-therefore means what the tool meant by it, not which file descriptor a
-line came out of — cargo narrates progress on stderr, so painting
-stderr amber made every `Compiling` line look like a warning. `fdl ui`'s
-own notes keep the amber, being the one thing in a log that is not the
-command speaking.
-
-**The page drives the CLI, it never reimplements it.** Every panel that
-runs something spawns `fdl` itself with `--json` and renders argv, exit
-code and output verbatim — the exact command line sits above each
-result with a copy button, so anything the page does is reproducible in
-a terminal, and the page structurally cannot drift from the CLI. The
-farm list is the one pure local read, and it calls the same function
-`fdl join-config --list --json` prints from.
-
-Security: binds `127.0.0.1` only, and on top of the bind:
-
-- every request must carry the loopback `Host` it was served on, which
-  stops DNS-rebinding pages that resolve an attacker domain to
-  127.0.0.1;
-- every route requires the session cookie, the page itself and the
-  dashboard and archive routes included. A loopback port is reachable by
-  every user of the box, so without it another local user could fetch
-  the page and act as the one who started `fdl ui`;
-- every API route also requires the session token as a header, which the
-  served page holds and a cross-site request does not.
-
-The session URL is also kept in `.fdl/ui/session-<port>.json`, readable
-by its owner only, which is where `fdl ui --url` finds it. `.fdl/`
-ignores itself in git. On Windows there are no mode bits, and the file is
-as private as the project directory.
-
-Reaching the page from another box is an ssh forward (`ssh -L
-1338:127.0.0.1:1338 <controller>`, then the same URL), the same trust
-story as the cluster itself. Within a session the page has exactly the
-authority of the user's own shell on that box.
+It has its own page, with screenshots, a tour of the tabs and the
+security model: [The Operations Page](07-ui.md).
 
 ## `fdl nccl`
 
@@ -912,4 +784,4 @@ schema and conventions.
 
 ---
 
-Previous: [Project and libtorch Commands](02-setup-commands.md) | Next: [Introspection and Tooling](04-tooling-commands.md)
+Previous: [Project and libtorch Commands](02-setup-commands.md) | Next: [The Operations Page](07-ui.md)

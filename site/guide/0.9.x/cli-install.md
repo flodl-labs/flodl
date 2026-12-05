@@ -39,7 +39,8 @@ them:
 2. **[Inside a floDl project](/guide/0.9.x/cli/manifest)** -
    any directory (or ancestor) that contains an `fdl.yml`. Manifest-driven
    task dispatch, environment overlays, schema introspection, preset
-   sub-commands, value-aware completions.
+   sub-commands, value-aware completions. [`fdl ui`](/guide/0.9.x/cli/ui) puts the
+   project's farms, commands and runs on one local web page.
 3. **[In the flodl source checkout](/guide/0.9.x/cli/source)** -
    the cloned repo's `fdl.yml` ships the concrete command set used to
    develop flodl itself (`fdl test`, `fdl gpu-test`, `fdl ddp-bench …`,
