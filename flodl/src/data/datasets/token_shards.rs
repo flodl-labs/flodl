@@ -138,8 +138,8 @@ struct Shard {
 /// Samples are non-overlapping windows of `seq_len` tokens; the target
 /// is the same window shifted by one (next-token prediction). Windows
 /// never cross a shard boundary; each shard's trailing remainder is
-/// dropped. Out-of-range indices wrap (`index % len`), matching the
-/// other bundled datasets.
+/// dropped. An index past the end is an error, as in the other bundled
+/// datasets.
 ///
 /// Implements both [`DataSet`] (per-sample, gets the staging cascade)
 /// and [`BatchDataSet`] (opaque batched reads); pick the entry point
@@ -320,11 +320,13 @@ impl TokenShards {
     }
 
     /// Map a global sample index to (shard, window-within-shard).
-    fn locate(&self, index: usize) -> (usize, u64) {
-        let index = index % self.len();
+    fn locate(&self, index: usize) -> Result<(usize, u64)> {
+        if index >= self.len() {
+            return Err(super::out_of_range("TokenShards", index, self.len()));
+        }
         // partition_point: first shard whose cumulative end exceeds index.
         let s = self.cum.partition_point(|&c| c <= index) - 1;
-        (s, (index - self.cum[s]) as u64)
+        Ok((s, (index - self.cum[s]) as u64))
     }
 
     /// Read window `w` of shard `s`: `seq_len + 1` tokens decoded to i64.
@@ -354,7 +356,7 @@ impl DataSet for TokenShards {
     }
 
     fn get(&self, index: usize) -> Result<Vec<Tensor>> {
-        let (s, w) = self.locate(index);
+        let (s, w) = self.locate(index)?;
         let tokens = self.read_window(s, w)?;
         let l = self.seq_len as i64;
         Ok(vec![
@@ -374,7 +376,7 @@ impl BatchDataSet for TokenShards {
         let mut input = Vec::with_capacity(b * self.seq_len);
         let mut target = Vec::with_capacity(b * self.seq_len);
         for &index in indices {
-            let (s, w) = self.locate(index);
+            let (s, w) = self.locate(index)?;
             let tokens = self.read_window(s, w)?;
             input.extend_from_slice(&tokens[..self.seq_len]);
             target.extend_from_slice(&tokens[1..]);
@@ -611,14 +613,16 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_index_wraps() {
+    fn out_of_range_index_is_refused() {
         let dir = test_dir("wrap");
         let p = dir.join("a.npy");
         write_npy(&p, "<u2", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         let ds = TokenShards::open(&[&p], 4).unwrap(); // 2 windows
-        let direct = DataSet::get(&ds, 0).unwrap()[0].to_i64_vec().unwrap();
-        let wrapped = DataSet::get(&ds, 2).unwrap()[0].to_i64_vec().unwrap();
-        assert_eq!(direct, wrapped);
+        assert!(DataSet::get(&ds, 1).is_ok());
+        let err = DataSet::get(&ds, 2).unwrap_err().to_string();
+        assert!(err.contains("index 2") && err.contains("holds 2"), "{err}");
+        // The batched read refuses the same index.
+        assert!(ds.get_batch(&[0, 2]).is_err());
     }
 
     #[test]
