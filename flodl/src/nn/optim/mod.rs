@@ -117,10 +117,19 @@ fn with_grads(
 /// step run the same batched update as every later one (`m * 0 + g` is
 /// exactly `g`), so no step has to split the list by whether state exists.
 fn state_list(slots: &mut [Option<Tensor>], idx: &[usize], like: &[Tensor]) -> Result<Vec<Tensor>> {
+    use crate::nn::cuda_graph::{CapturePhase, capture_phase};
+    let capturing = capture_phase() == CapturePhase::Capturing;
     idx.iter()
         .zip(like)
         .map(|(&i, t)| match &slots[i] {
             Some(s) => Ok(s.clone()),
+            // State created inside a capture is created again by every
+            // replay: the moments would restart from zero each step.
+            None if capturing => Err(crate::tensor::TensorError::new(
+                "optimizer state would be created inside a CUDA graph capture, and a \
+                 replay would recreate it every time. Run at least one step before \
+                 capturing (`gpu_graph_capture` with `warmup_runs >= 1`).",
+            )),
             None => {
                 let s = Tensor::zeros_like(t)?;
                 slots[i] = Some(s.clone());
@@ -128,6 +137,25 @@ fn state_list(slots: &mut [Option<Tensor>], idx: &[usize], like: &[Tensor]) -> R
             }
         })
         .collect()
+}
+
+/// Refuse a step inside a CUDA graph capture scope for an optimizer whose
+/// update is computed from its step count on the host.
+///
+/// A captured graph replays kernels and runs no host code, so the count
+/// would stay at its captured value and every replay would apply the same
+/// step-dependent coefficients. The refusal fires during the warmup runs
+/// already, before anything is captured.
+fn refuse_capture(optimizer: &str, why: &str) -> Result<()> {
+    use crate::nn::cuda_graph::{CapturePhase, capture_phase};
+    if capture_phase() == CapturePhase::Outside {
+        return Ok(());
+    }
+    Err(crate::tensor::TensorError::new(&format!(
+        "{optimizer} cannot be stepped inside a CUDA graph capture: {why}, and a replay \
+         would freeze it at its captured value. Adam and AdamW keep their step count on \
+         the device and can be captured."
+    )))
 }
 
 /// Advance the step count of every parameter in `idx` and bucket their
@@ -642,5 +670,88 @@ mod tests {
         let mut adagrad = Adagrad::new(std::slice::from_ref(&p), 0.01);
         adagrad.set_lr(0.42);
         assert!((adagrad.lr() - 0.42).abs() < 1e-12, "Adagrad set_lr failed");
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::test_helpers::{make_param, set_grad};
+    use super::*;
+    use crate::nn::cuda_graph::{CapturePhase, PhaseGuard};
+
+    /// One parameter of two elements with a gradient on it.
+    fn primed() -> crate::nn::Parameter {
+        let p = make_param("p", &[1, 2]);
+        set_grad(&p, &[1.0, 2.0]);
+        p
+    }
+
+    #[test]
+    fn step_dependent_optimizers_refuse_a_capture_scope() {
+        let p = primed();
+        let params = std::slice::from_ref(&p);
+        let mut steppers: Vec<(&str, Box<dyn Optimizer>)> = vec![
+            ("NAdam", Box::new(NAdam::new(params, 0.1))),
+            ("RAdam", Box::new(RAdam::new(params, 0.1))),
+            (
+                "Adagrad with lr_decay",
+                Box::new(Adagrad::builder(params, 0.1).lr_decay(0.5).build()),
+            ),
+        ];
+        // The warmup runs already refuse, before anything is recorded.
+        for phase in [CapturePhase::Warmup, CapturePhase::Capturing] {
+            let _scope = PhaseGuard::enter(phase);
+            for (name, opt) in &mut steppers {
+                let err = opt.step().unwrap_err().to_string();
+                assert!(
+                    err.contains(*name) && err.contains("CUDA graph capture"),
+                    "{err}"
+                );
+            }
+        }
+        // Outside a capture they step as before.
+        for (_, opt) in &mut steppers {
+            opt.step().unwrap();
+        }
+    }
+
+    #[test]
+    fn rate_only_optimizers_step_inside_a_capture_scope_once_warmed_up() {
+        let p = primed();
+        let params = std::slice::from_ref(&p);
+        let mut steppers: Vec<Box<dyn Optimizer>> = vec![
+            Box::new(SGD::new(params, 0.1, 0.9)),
+            Box::new(RMSprop::new(params, 0.1)),
+            Box::new(Adagrad::new(params, 0.1)),
+        ];
+        for opt in &mut steppers {
+            // No state yet: creating it while capturing is refused.
+            {
+                let _scope = PhaseGuard::enter(CapturePhase::Capturing);
+                let err = opt.step().unwrap_err().to_string();
+                assert!(err.contains("at least one step before capturing"), "{err}");
+            }
+            {
+                let _scope = PhaseGuard::enter(CapturePhase::Warmup);
+                opt.step().unwrap();
+            }
+            let _scope = PhaseGuard::enter(CapturePhase::Capturing);
+            opt.step().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_capture_phase_is_restored_when_a_scope_ends() {
+        use crate::nn::cuda_graph::capture_phase;
+        assert_eq!(capture_phase(), CapturePhase::Outside);
+        {
+            let _outer = PhaseGuard::enter(CapturePhase::Warmup);
+            {
+                let _inner = PhaseGuard::enter(CapturePhase::Capturing);
+                assert_eq!(capture_phase(), CapturePhase::Capturing);
+            }
+            assert_eq!(capture_phase(), CapturePhase::Warmup);
+        }
+        assert_eq!(capture_phase(), CapturePhase::Outside);
     }
 }

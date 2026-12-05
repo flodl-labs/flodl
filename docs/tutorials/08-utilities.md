@@ -584,6 +584,26 @@ for (x, y) in &batches {
 }
 ```
 
+A replay runs the recorded kernels and none of your Rust code, and a
+captured step records a training step without executing it: the warmup
+runs are real steps, the capture is not. That shapes what an optimizer
+may do inside the closure:
+
+- **`Adam` and `AdamW` can be captured.** Stepped inside
+  `gpu_graph_capture`, they move their step counts and learning rate to
+  the device during the warmup runs, so every replay advances the bias
+  correction and a `set_lr` between replays takes effect. With
+  `GpuGraph` used directly, build the optimizer with `.capturable(true)`
+  (PyTorch's `capturable=True`) and step it once before capturing.
+- **`SGD`, `RMSprop` and `Adagrad` without `lr_decay` replay correctly at
+  a constant rate.** Their rate is recorded with the graph: a later
+  `set_lr` does not reach the replays, so capture again after changing it.
+- **`NAdam`, `RAdam` and `Adagrad` with `lr_decay` refuse the capture**:
+  their update follows the step count, which a replay would freeze.
+- **At least one warmup run is required** for any optimizer that keeps
+  state. State created inside the capture would be created again by
+  every replay.
+
 Expect 2-5x speedup for models with many small kernels (RNNs, GRUs).
 All tensors involved in the captured region must have fixed shapes -
 dynamic shapes require a new capture. Tests that use CUDA graphs must

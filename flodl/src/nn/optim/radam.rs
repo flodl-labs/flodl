@@ -74,6 +74,7 @@ impl Optimizer for RAdam {
     fn step(&mut self) -> Result<()> {
         use crate::tensor::Tensor;
 
+        super::refuse_capture("RAdam", "its rectification follows the step count")?;
         let (b1, b2, eps, lr) = (self.beta1, self.beta2, self.eps, self.lr);
         // Maximum length of the approximated SMA.
         let rho_inf = 2.0 / (1.0 - b2) - 1.0;

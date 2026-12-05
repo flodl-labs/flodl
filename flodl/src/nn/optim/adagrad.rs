@@ -118,6 +118,12 @@ impl Optimizer for Adagrad {
     fn step(&mut self) -> Result<()> {
         use crate::tensor::Tensor;
 
+        if self.lr_decay != 0.0 {
+            super::refuse_capture(
+                "Adagrad with lr_decay",
+                "its rate decays with the step count",
+            )?;
+        }
         no_grad(|| {
             let (idx, data, grads) = super::with_grads(&self.params, 0..self.params.len())?;
             if idx.is_empty() {
