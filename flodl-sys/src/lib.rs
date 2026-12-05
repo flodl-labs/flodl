@@ -1376,6 +1376,21 @@ unsafe extern "C" {
 
     // --- Fused Adam/AdamW (multi-tensor kernel) ---
 
+    pub fn flodl_fused_adam_capturable_(
+        params: *mut FlodlTensor,
+        grads: *mut FlodlTensor,
+        exp_avgs: *mut FlodlTensor,
+        exp_avg_sqs: *mut FlodlTensor,
+        count: i32,
+        lr: FlodlTensor,
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        weight_decay: f64,
+        steps: *mut FlodlTensor,
+        adamw: i32,
+    ) -> *mut c_char;
+
     pub fn flodl_fused_adam_(
         params: *mut FlodlTensor,
         grads: *mut FlodlTensor,

@@ -912,6 +912,43 @@ extern "C" char* flodl_fused_adamw_(
     }
 }
 
+// Fused Adam / AdamW with the step counts and the learning rate read from
+// device tensors the caller owns. Nothing about the step is a host value
+// baked into a kernel argument, so a captured graph replays it correctly:
+// the caller advances `steps` in place and refills `lr` between replays.
+extern "C" char* flodl_fused_adam_capturable_(
+        FlodlTensor* params, FlodlTensor* grads,
+        FlodlTensor* exp_avgs, FlodlTensor* exp_avg_sqs,
+        int count, FlodlTensor lr,
+        double beta1, double beta2, double eps,
+        double weight_decay, FlodlTensor* steps, int adamw) {
+    try {
+        if (count == 0) return nullptr;
+        auto p_list = unwrap_list(params, count);
+        auto g_list = unwrap_list(grads, count);
+        auto m_list = unwrap_list(exp_avgs, count);
+        auto v_list = unwrap_list(exp_avg_sqs, count);
+        auto step_list = unwrap_list(steps, count);
+        std::vector<at::Tensor> max_v_list;
+        if (adamw) {
+            at::_fused_adamw_(
+                p_list, g_list, m_list, v_list, max_v_list, step_list,
+                unwrap(lr), beta1, beta2, weight_decay, eps,
+                /*amsgrad=*/false, /*maximize=*/false, c10::nullopt, c10::nullopt);
+        } else {
+            at::_fused_adam_(
+                p_list, g_list, m_list, v_list, max_v_list, step_list,
+                unwrap(lr), beta1, beta2, weight_decay, eps,
+                /*amsgrad=*/false, /*maximize=*/false, c10::nullopt, c10::nullopt);
+        }
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 // --- Pinned memory ---
 
 extern "C" char* flodl_pin_memory(FlodlTensor t, FlodlTensor* result) {

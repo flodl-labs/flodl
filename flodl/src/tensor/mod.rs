@@ -1313,6 +1313,60 @@ impl Tensor {
         check_err(err)
     }
 
+    /// Fused Adam (or AdamW when `decoupled`) update whose step counts and
+    /// learning rate are device tensors, not host numbers.
+    ///
+    /// `steps[i]` is a float32 scalar holding param i's step count and `lr`
+    /// a scalar, both on the params' device. The kernel reads them where
+    /// they live, so the call can be captured in a CUDA graph: the caller
+    /// advances `steps` in place and refills `lr` between replays. The
+    /// update is the one [`Tensor::fused_adam_`] computes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fused_adam_capturable_(
+        params: &[Tensor],
+        grads: &[Tensor],
+        exp_avgs: &[Tensor],
+        exp_avg_sqs: &[Tensor],
+        lr: &Tensor,
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        weight_decay: f64,
+        steps: &[Tensor],
+        decoupled: bool,
+    ) -> Result<()> {
+        if params.is_empty() {
+            return Ok(());
+        }
+        Self::same_len(
+            "fused_adam_capturable_",
+            params.len(),
+            &[grads.len(), exp_avgs.len(), exp_avg_sqs.len(), steps.len()],
+        )?;
+        let mut p = Self::handles(params);
+        let mut g = Self::handles(grads);
+        let mut m = Self::handles(exp_avgs);
+        let mut v = Self::handles(exp_avg_sqs);
+        let mut st = Self::handles(steps);
+        let err = unsafe {
+            ffi::flodl_fused_adam_capturable_(
+                p.as_mut_ptr(),
+                g.as_mut_ptr(),
+                m.as_mut_ptr(),
+                v.as_mut_ptr(),
+                params.len() as i32,
+                lr.handle,
+                beta1,
+                beta2,
+                eps,
+                weight_decay,
+                st.as_mut_ptr(),
+                decoupled as i32,
+            )
+        };
+        check_err(err)
+    }
+
     /// Fused AdamW update (decoupled weight decay) across all params in one kernel.
     ///
     /// Same as [`Tensor::fused_adam_`] but applies decoupled weight decay:

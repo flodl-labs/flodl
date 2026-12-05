@@ -1716,6 +1716,7 @@ See the [DDP Reference](ddp/01-reference.md) for complete API documentation.
 | `torch.cuda.amp.GradScaler()` | `GradScaler::new()` | Dynamic loss scaling for AMP |
 | `torch.cuda.CUDAGraph()` | `GpuGraph::new()?` | CUDA graph capture/replay |
 | `torch.cuda.graph(g)` | `gpu_graph_capture(warmup, pool, \|\| { })` | Convenience capture helper |
+| `Adam(..., capturable=True)` | `Adam::new(..).capturable(true)` | Automatic inside `gpu_graph_capture`; also on `AdamW` |
 | `SummaryWriter` + TensorBoard | `Monitor::new(n).serve(3000)?` | Built-in live dashboard |
 
 ## See also
