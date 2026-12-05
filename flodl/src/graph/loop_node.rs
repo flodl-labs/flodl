@@ -159,21 +159,22 @@ fn wire_loop(
     let cur = fb.current[0].clone();
     let id = fb.next_id("loop");
 
-    // If the body supports NamedInputModule, expose ref_forward on the loop node
-    // so that .using() can be chained after the loop.
-    let ref_forward = if composite
-        .sub_modules()
-        .first()
-        .and_then(|body| body.as_named_input())
-        .is_some()
-    {
-        let body_rc = composite.sub_modules().into_iter().next().unwrap();
-        let rf: RefForwardFn = Rc::new(move |input, refs| {
-            body_rc.as_named_input().unwrap().forward_named(input, refs)
-        });
-        Some(rf)
-    } else {
-        None
+    // A body that takes refs lets `.using()` be chained after the loop: a
+    // `LoopBody` through `step`, any other module through
+    // `NamedInputModule`. The loop's own run function is what executes;
+    // this entry marks the node as accepting refs.
+    let body = composite.sub_modules().into_iter().next();
+    let ref_forward = match body {
+        Some(body) if body.as_loop_body().is_some() || body.as_named_input().is_some() => {
+            let rf: RefForwardFn = Rc::new(move |input, refs| {
+                if let Some(lb) = body.as_loop_body() {
+                    return lb.step(input, refs, &mut TraceEmit::discard());
+                }
+                body.as_named_input().unwrap().forward_named(input, refs)
+            });
+            Some(rf)
+        }
+        _ => None,
     };
 
     fb.nodes.insert(
