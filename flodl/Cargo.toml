@@ -98,6 +98,11 @@ path = "examples/showcase/main.rs"
 doc-scrape-examples = false
 
 [[example]]
+name = "looped_transformer"
+path = "examples/looped_transformer/main.rs"
+doc-scrape-examples = false
+
+[[example]]
 name = "flowbuilder_residual"
 path = "examples/flowbuilder_residual/main.rs"
 doc-scrape-examples = false
