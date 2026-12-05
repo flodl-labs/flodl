@@ -110,6 +110,7 @@ impl Optimizer for NAdam {
     fn step(&mut self) -> Result<()> {
         use crate::tensor::Tensor;
 
+        super::refuse_capture("NAdam", "its momentum schedule follows the step count")?;
         let (b1, b2, eps, lr) = (self.beta1, self.beta2, self.eps, self.lr);
         no_grad(|| {
             let (idx, data, grads) = super::with_grads(&self.params, 0..self.params.len())?;
