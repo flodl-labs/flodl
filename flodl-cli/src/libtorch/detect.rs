@@ -328,6 +328,19 @@ pub fn container_cpu_path() -> String {
     )
 }
 
+/// The shell lines that point a native build at the libtorch in `path`.
+///
+/// Two variables, because two build scripts read them: flodl's reads
+/// `LIBTORCH_PATH`, tch-rs's reads `LIBTORCH`. A standalone install serves
+/// both, and a hint naming only one sends the other's users to a build
+/// that cannot find libtorch.
+pub fn libtorch_export_lines(path: &str) -> Vec<String> {
+    vec![
+        format!("export LIBTORCH_PATH=\"{path}\"   # flodl"),
+        format!("export LIBTORCH=\"{path}\"        # tch-rs"),
+    ]
+}
+
 /// The `export` lines a native-build recipe prints for a variant's
 /// vendor, in order.
 ///
@@ -604,6 +617,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_export_recipe_names_the_variable_each_build_script_reads() {
+        let lines = libtorch_export_lines("/opt/lt");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("export LIBTORCH_PATH=\"/opt/lt\""))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("export LIBTORCH=\"/opt/lt\""))
+        );
+    }
     use crate::util::test_env::env_lock;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

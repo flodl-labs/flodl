@@ -157,6 +157,9 @@ cargo add tch
 cargo build
 ```
 
+A flodl project built natively reads `LIBTORCH_PATH` instead, with the
+same value; `fdl libtorch download` prints both exports.
+
 ### Standalone example with PyTorch C++ (libtorch)
 
 ```sh

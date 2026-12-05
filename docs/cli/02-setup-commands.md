@@ -295,6 +295,9 @@ cargo add tch
 cargo build
 ```
 
+A flodl project built natively reads `LIBTORCH_PATH` instead, with the
+same value; `fdl libtorch download` prints both exports.
+
 **Juggling variants across projects.** Install as many as you need
 side by side, then flip the active pointer; `LIBTORCH` follows
 `.active` when you source it from the `fdl libtorch info` output:

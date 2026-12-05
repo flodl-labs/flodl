@@ -830,9 +830,11 @@ pub fn run_with_context(opts: DownloadOpts, ctx: &Context) -> Result<String, Str
         println!();
         println!("  Installed to: {}", install_path.display());
         println!();
-        println!("  To use with tch-rs or flodl, add to your shell profile:");
+        println!("  To use with flodl or tch-rs, add to your shell profile:");
         println!();
-        println!("    export LIBTORCH=\"{}\"", install_path.display());
+        for line in detect::libtorch_export_lines(&install_path.display().to_string()) {
+            println!("    {line}");
+        }
         // Shared recipe: on a ROCm variant the system runtime has to come
         // first, and a recipe the user pastes is exactly where getting
         // that backwards costs a segfault at the first GPU op.
