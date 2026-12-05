@@ -115,7 +115,7 @@ impl BatchDataSet for Cifar10 {
     }
 
     fn get_batch(&self, indices: &[usize]) -> Result<Vec<Tensor>> {
-        let idx: Vec<i64> = indices.iter().map(|&i| (i % self.len()) as i64).collect();
+        let idx = super::checked_indices("Cifar10", indices, self.len())?;
         let idx_tensor = Tensor::from_i64(&idx, &[idx.len() as i64], Device::CPU)?;
         let images = self.images.index_select(0, &idx_tensor)?;
         let labels = self.labels.index_select(0, &idx_tensor)?;

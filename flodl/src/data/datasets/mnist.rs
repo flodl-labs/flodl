@@ -111,7 +111,7 @@ impl BatchDataSet for Mnist {
     }
 
     fn get_batch(&self, indices: &[usize]) -> Result<Vec<Tensor>> {
-        let idx: Vec<i64> = indices.iter().map(|&i| (i % self.len()) as i64).collect();
+        let idx = super::checked_indices("Mnist", indices, self.len())?;
         let idx_tensor = Tensor::from_i64(&idx, &[idx.len() as i64], Device::CPU)?;
         let images = self.images.index_select(0, &idx_tensor)?;
         let labels = self.labels.index_select(0, &idx_tensor)?;
@@ -218,17 +218,18 @@ mod tests {
     }
 
     #[test]
-    fn get_batch_wraps_indices() {
+    fn get_batch_refuses_an_index_past_the_end() {
         let pixels = vec![0u8; 2 * 3 * 3];
         let images_raw = make_idx3(2, 3, 3, &pixels);
         let labels_raw = make_idx1(2, &[0, 1]);
 
         let mnist = Mnist::parse(&gzip(&images_raw), &gzip(&labels_raw)).unwrap();
 
-        // Index 5 wraps to 5 % 2 = 1
-        let batch = mnist.get_batch(&[0, 5]).unwrap();
+        let batch = mnist.get_batch(&[0, 1]).unwrap();
         assert_eq!(batch[0].shape(), &[2, 1, 3, 3]);
         assert_eq!(batch[1].shape(), &[2]);
+        let err = mnist.get_batch(&[0, 5]).unwrap_err().to_string();
+        assert!(err.contains("index 5") && err.contains("holds 2"), "{err}");
     }
 
     #[test]

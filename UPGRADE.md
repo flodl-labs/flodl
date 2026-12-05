@@ -7,6 +7,18 @@ distributed rewrite, then the 0.5.0 CLI maturity pass.
 
 ---
 
+## Unreleased
+
+Changes on `main` since 0.9.0 that can affect existing code. This
+section becomes the next release's guide when it is cut.
+
+| Change | What it costs you |
+|---|---|
+| The bundled datasets refuse an index past their end | `Mnist`, `Cifar10`, `Shakespeare` and `TokenShards` returned sample `index % len` for an out-of-range index. They now return an error. Code that cycled a dataset by indexing past its end wraps the index itself: `ds.get_batch(&[i % ds.len()])`. |
+| `Adam` and `AdamW` choose their GPU kernel by tensor size | No code change. The update is the same up to float rounding, so a seeded GPU run can differ in its last bits. `.kernel(AdamKernel::Fused)` restores the previous kernel. |
+
+---
+
 ## Upgrading to floDl 0.9.0 (the run's artifact is the consensus)
 
 0.9.0 makes the checkpoint bundle the run's canonical artifact: the
