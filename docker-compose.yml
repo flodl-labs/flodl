@@ -438,6 +438,7 @@ services:
     environment:
       - FLODL_VERBOSITY
       - FLODL_NET_TIMEOUT_SCALE
+      - FLODL_BENCH_PROF
       # The cargo feature the active libtorch variant needs, computed by
       # fdl from the variant path. Lets a `run:` line say
       # `--features "$FDL_GPU_FEATURE"` instead of hardcoding a vendor.

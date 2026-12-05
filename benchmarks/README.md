@@ -129,6 +129,23 @@ handful of identical samples cannot make any difference look real.
 
 **Memory** reports peak allocated and reserved VRAM for each side.
 
+### Where a step's time goes
+
+`FLODL_BENCH_PROF=1 fdl bench` adds one line per measured run, on both
+sides:
+
+```
+[prof] step 1.051 ms, readback wait 0.287 ms (27%), host 0.764 ms
+```
+
+Every training step ends by reading the loss back, which is where the
+host blocks until the device has caught up. The wait is the device
+still working; the rest is the host issuing the step. A row that waits
+most of its step is device-bound, and both frameworks then time the
+same kernels. A row that barely waits is host-bound, which is where the
+frameworks themselves differ. The switch only prints: it does not
+change what is measured or reported.
+
 ## Benchmark tiers
 
 ### Tier 1 -- Baseline patterns
