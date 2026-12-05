@@ -243,8 +243,13 @@ fn main() -> Result<()> {
 
     let (test_x, test_y) = batch(&mut XorShift(12345), 2048, true)?;
     let mut optimizer = Adam::new(&params, 1e-3);
+    // The rate decays to zero. At a constant rate the looped model keeps
+    // jumping in and out of the solution, and where it stands at the last
+    // step is a lottery.
+    let schedule = CosineScheduler::new(1e-3, 0.0, steps);
     net.train();
     for step in 1..=steps {
+        optimizer.set_lr(schedule.lr(step - 1));
         let (x, y) = batch(&mut rng, 256, false)?;
         let target = Variable::new(y, false);
         // Every pass is asked for the answer: the loss is the mean over

@@ -12,7 +12,7 @@ cargo run --release --example looped_transformer -- --passes 1  # the block appl
 
 Options: `--passes N` (6), `--steps N` (1500), `--seed N` (0), `--inject`,
 `--stacked`, `--svg PATH` (writes the graph, needs graphviz). A run takes
-about two minutes on a CPU.
+one to two minutes on a CPU.
 
 ## The model
 
@@ -43,46 +43,48 @@ transformer with the same readout and the same loss.
 
 Running parity of 16 random bits: token i is bit i, target i is the XOR
 of bits 0 to i. A fixed eighth of the 65,536 possible sequences is never
-drawn in training, and every number below is measured on 2,048 of those.
+drawn in training, and every number below is measured on 2,048 draws
+from those.
 A sequence counts only if all 16 of its outputs are right.
 
 ## What it shows
 
 Percent of unseen sequences fully right after each pass, 1,500 training
-steps, seeds 0, 1 and 2:
+steps. Each cell is the median of eleven runs (seeds 0 to 10) with the
+lowest and highest in brackets:
 
-| model | parameters | seed | pass 1 | 2 | 3 | 4 | 5 | 6 |
-|---|---|---|---|---|---|---|---|---|
-| looped | 50,370 | 0 | 1.0 | 15.3 | 76.6 | 97.9 | 99.7 | 99.7 |
-| | | 1 | 6.2 | 54.0 | 86.0 | 97.1 | 99.7 | 99.9 |
-| | | 2 | 0.0 | 8.0 | 64.4 | 97.1 | 99.6 | 99.7 |
-| looped, `--inject` | 50,370 | 0 | 0.2 | 6.9 | 37.7 | 74.8 | 95.6 | 98.6 |
-| | | 1 | 1.3 | 52.5 | 85.2 | 90.4 | 95.3 | 99.0 |
-| | | 2 | 1.3 | 47.9 | 84.6 | 97.4 | 99.6 | 99.7 |
-| `--stacked` | 300,290 | 0 | 4.4 | 95.0 | 99.0 | 99.6 | 99.9 | 100.0 |
-| | | 1 | 19.1 | 77.0 | 87.8 | 97.3 | 99.5 | 99.6 |
-| | | 2 | 16.1 | 76.3 | 98.4 | 99.5 | 99.7 | 100.0 |
-| `--passes 1` | 50,370 | 0, 1, 2 | 0.5, 6.5, 0.7 | | | | | |
+| model | parameters | pass 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| looped | 50,370 | 0.1 | 8.9 | 51.6 | 90.5 | 99.0 | 99.5 (98.2 to 99.7) |
+| looped, `--inject` | 50,370 | 0.0 | 4.6 | 50.8 | 90.8 | 98.9 | 99.5 (88.9 to 100.0) |
+| `--stacked` | 300,290 | 0.6 | 33.6 | 83.8 | 98.3 | 99.8 | 99.9 (99.3 to 100.0) |
+| `--passes 1` | 50,370 | 0.3 (0.0 to 3.0) | | | | | |
 
 - **Depth from reuse.** Applied once, the block cannot do the task.
   Applied six times it solves it, and the answer forms pass by pass.
-- **A sixth of the weights.** Six distinct blocks end within half a point
-  of one block looped six times. They get there in fewer passes, and in
-  fewer training steps.
+- **A sixth of the weights.** Six distinct blocks end about half a point
+  above one block looped six times. They get there in fewer passes, and
+  more evenly from run to run.
 - **Depth chosen at run time.** The trained weights, loaded into a longer
-  loop, hold their accuracy: 99.7, 99.9 and 99.5% at 8 passes, and 99.7,
-  99.8 and 98.5% at 12. With `--inject`: 98.7, 99.1 and 99.7% at 8, and
-  97.4, 98.6 and 99.4% at 12.
+  loop, hold their accuracy: a median of 99.4% at 8 passes (97.6 to 99.9)
+  and 99.0% at 12 (95.9 to 99.8). With `--inject`, 99.5% at 8 (97.6 to
+  99.9) and 99.4% at 12 (94.8 to 99.7). Its one low run at 6 passes, 88.9%,
+  reaches 99.5% at 8: the answer was still forming.
 
 ## What it does not show
 
-- A toy task, on a CPU, three seeds. The spread between seeds is in the
-  table; a single run can land anywhere in it.
-- Re-adding the input did not help here. It is the usual choice in larger
-  looped models, where it keeps the prompt in view across many passes.
-- The model does not generalise to longer sequences than it trained on.
+- A toy task, on a CPU. A seed fixes the run on one machine, not across
+  machines: thread count and the float code path differ, so expect a
+  result inside the brackets, not the same digits.
+- Re-adding the input neither helped nor hurt here. It is the usual
+  choice in larger looped models, where it keeps the prompt in view
+  across many passes.
 - A block trained with one pass gains nothing from extra passes at test
-  time: iteration has to be trained for.
+  time (0.0 to 0.2% at 3 and at 7): iteration has to be trained for.
+- The learning rate decays to zero over the run, and that matters. At a
+  constant rate the looped model reaches 99% and then jumps in and out of
+  the solution, so its last step is a lottery; the stacked model does
+  not.
 
 ## What it covers
 

@@ -248,6 +248,17 @@ jobs:
           [ "$sig1" = "$sig2" ] \
             || { echo "::error::model-sig probe is not deterministic across runs"; exit 1; }
 
+      # Clippy compiles every example; this one is also run, briefly, since
+      # its README quotes its output.
+      - name: looped_transformer example smoke run
+        env:
+          LIBTORCH_PATH: ${{ github.workspace }}/libtorch
+          LD_LIBRARY_PATH: ${{ github.workspace }}/libtorch/lib
+          LIBRARY_PATH: ${{ github.workspace }}/libtorch/lib
+        run: |
+          cargo run -p flodl --example looped_transformer -- --steps 20 --passes 2 | tee smoke.log
+          grep -q "same weights, 8 passes" smoke.log
+
       # join-config's --cloud-init artifact is consumed by cloud-init's
       # own YAML parser, and it embeds a private key and a worker yml
       # INSIDE yaml -- quoting that only a real parser validates. The
