@@ -748,6 +748,13 @@ char* flodl_foreach_zero_(FlodlTensor* tensors, int count);
 char* flodl_foreach_add_list_(FlodlTensor* tensors1, FlodlTensor* tensors2,
                                int count, double alpha);
 
+// In-place list multiply: tensors1[i] *= tensors2[i]. A tensors2 entry may
+// be a scalar tensor, which broadcasts.
+char* flodl_foreach_mul_list_(FlodlTensor* tensors1, FlodlTensor* tensors2, int count);
+
+// In-place list divide: tensors1[i] /= tensors2[i], broadcasting likewise.
+char* flodl_foreach_div_list_(FlodlTensor* tensors1, FlodlTensor* tensors2, int count);
+
 // Compute per-tensor L2 norms. results must be pre-allocated array of count
 // FlodlTensors. Each result is a new scalar tensor (caller must free).
 char* flodl_foreach_norm(FlodlTensor* tensors, int count, double ord,

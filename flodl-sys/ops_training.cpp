@@ -1150,6 +1150,36 @@ extern "C" char* flodl_foreach_add_list_(FlodlTensor* tensors1, FlodlTensor* ten
     }
 }
 
+extern "C" char* flodl_foreach_mul_list_(FlodlTensor* tensors1, FlodlTensor* tensors2,
+                                          int count) {
+    try {
+        if (count == 0) return nullptr;
+        auto list1 = unwrap_list(tensors1, count);
+        auto list2 = unwrap_list(tensors2, count);
+        at::_foreach_mul_(list1, list2);
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
+extern "C" char* flodl_foreach_div_list_(FlodlTensor* tensors1, FlodlTensor* tensors2,
+                                          int count) {
+    try {
+        if (count == 0) return nullptr;
+        auto list1 = unwrap_list(tensors1, count);
+        auto list2 = unwrap_list(tensors2, count);
+        at::_foreach_div_(list1, list2);
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 extern "C" char* flodl_foreach_norm(FlodlTensor* tensors, int count, double ord,
                                      FlodlTensor* results) {
     try {
