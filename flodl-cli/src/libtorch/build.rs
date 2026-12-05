@@ -307,7 +307,9 @@ pub fn run(opts: BuildOpts) -> Result<(), String> {
         println!("  Run 'fdl gpu-test' to verify.");
     } else {
         println!("  To use, add to your shell profile:");
-        println!("    export LIBTORCH=\"{}\"", install_path.display());
+        for line in detect::libtorch_export_lines(&install_path.display().to_string()) {
+            println!("    {line}");
+        }
         // Shared recipe. A source build can be AMD too -- `arch_dir_name`
         // maps a `gfx…` arch list to a `gfx…` variant directory, which
         // `variant_vendor` then reads as AMD.

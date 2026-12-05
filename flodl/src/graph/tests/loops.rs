@@ -427,6 +427,65 @@ impl LoopBody for DupEmitter {
     }
 }
 
+/// LoopBody that adds the "ctx" ref to its state, and nothing else: no
+/// `NamedInputModule`.
+struct AddCtxStep;
+impl Module for AddCtxStep {
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        forward_via_step(self, input)
+    }
+    fn as_loop_body(&self) -> Option<&dyn LoopBody> {
+        Some(self)
+    }
+}
+impl LoopBody for AddCtxStep {
+    fn step(
+        &self,
+        input: &Variable,
+        refs: &HashMap<String, Variable>,
+        _emit: &mut TraceEmit<'_>,
+    ) -> Result<Variable> {
+        match refs.get("ctx") {
+            Some(ctx) => input.add(ctx),
+            None => Ok(input.clone()),
+        }
+    }
+}
+
+#[test]
+fn a_loop_body_takes_using_refs_through_step_alone() {
+    // state = state + ctx, three times: x + 3x.
+    let graph = FlowBuilder::from(Identity)
+        .tag("ctx")
+        .loop_body(AddCtxStep)
+        .for_n(3)
+        .using(&["ctx"])
+        .build()
+        .unwrap();
+
+    let x = Variable::new(from_f32(&[2.0, 3.0], &[1, 2]), false);
+    let data = graph.forward(&x).unwrap().data().to_f32_vec().unwrap();
+    assert_eq!(data, vec![8.0, 12.0]);
+}
+
+#[test]
+fn using_after_a_loop_names_both_ways_to_take_refs() {
+    let err = match FlowBuilder::from(Identity)
+        .tag("ctx")
+        .loop_body(Doubler)
+        .for_n(2)
+        .using(&["ctx"])
+        .build()
+    {
+        Ok(_) => panic!("a body that takes no refs must be refused"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        err.contains("LoopBody") && err.contains("NamedInputModule"),
+        "{err}"
+    );
+}
+
 #[test]
 fn test_loop_body_emits_two_named_traces() {
     // Loop(EmittingDoubler) × 3: x=[1,2] → 2x=[2,4] → 4x=[4,8] → 8x=[8,16]

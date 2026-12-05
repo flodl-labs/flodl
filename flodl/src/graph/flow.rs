@@ -456,6 +456,8 @@ impl FlowBuilder {
 
     /// Wire tagged outputs as extra inputs to the preceding module.
     /// The target module must implement `NamedInputModule` (override `as_named_input`).
+    /// After a loop, a body that implements `LoopBody` receives the refs in `step`
+    /// and needs nothing more.
     /// Tags may be backward refs (already tagged) or forward refs (tagged later —
     /// resolved automatically via state buffers).
     ///
@@ -714,6 +716,9 @@ impl FlowBuilder {
             if node.module.is_some() && node.ref_forward.is_none() {
                 let hint = if target.node_id.contains("gate") || target.node_id.contains("switch") {
                     "the router must implement NamedInputModule and override as_named_input"
+                } else if node.loop_ports.is_some() {
+                    "the loop body must implement LoopBody and override as_loop_body, \
+                     or implement NamedInputModule and override as_named_input"
                 } else {
                     "implement NamedInputModule and override as_named_input on the module"
                 };

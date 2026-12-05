@@ -250,8 +250,8 @@ impl LoopBody for RefinementBlock {
     {
         let refined = self.inner.forward(x)?;
         let quality = self.quality_head.forward(&refined)?;
-        emit.publish("quality", quality.clone())?;
-        emit.publish("step_loss", refined.norm()?)?;
+        emit.publish("quality", quality.clone());
+        emit.publish("step_loss", refined.norm()?);
         Ok(refined)
     }
 }
