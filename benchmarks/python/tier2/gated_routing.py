@@ -46,13 +46,13 @@ class GatedRouting(nn.Module):
         return self.output(x)
 
 
-def run(device, batches_per_epoch=50, batch_size=256, **kwargs):
+def run(device, batches_per_epoch=50, batch_size=256, captured=False, **kwargs):
     import sys
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
-    from harness import run_benchmark
+    from harness import GRAPH_ADAM, run_benchmark
 
     model = GatedRouting().to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, **(GRAPH_ADAM if captured else {}))
 
     batches = [
         (torch.randn(batch_size, DIM, device=device),
@@ -60,4 +60,5 @@ def run(device, batches_per_epoch=50, batch_size=256, **kwargs):
         for _ in range(batches_per_epoch)
     ]
 
-    return run_benchmark("gated_routing", model, batches, device, optimizer, **kwargs)
+    name = "gated_routing_graph" if captured else "gated_routing"
+    return run_benchmark(name, model, batches, device, optimizer, captured=captured, **kwargs)

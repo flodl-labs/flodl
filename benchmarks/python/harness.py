@@ -59,9 +59,66 @@ def _run_single_pass(run_epoch, device, warmup_epochs, measured_epochs):
     return epoch_times, final_loss
 
 
+# Adam settings of the captured-graph rows. `capturable` keeps the step
+# count on the device, which a replayed step needs to stay correct.
+GRAPH_ADAM = {"capturable": True}
+
+
+def capture_step(model, batches, optimizer, loss_fn):
+    """Capture one whole training step into a CUDA graph, the way the
+    PyTorch documentation does for a whole network.
+
+    Returns the graph, its static input and target, and the loss tensor
+    every replay writes.
+    """
+    static_x = batches[0][0].clone()
+    static_y = batches[0][1].clone()
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            optimizer.zero_grad(set_to_none=True)
+            # Unbound on purpose: a loss kept from the warmup would hold
+            # its autograd graph, and the capture's own stream with it.
+            loss_fn(model(static_x), static_y).backward()
+            optimizer.step()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    optimizer.zero_grad(set_to_none=True)
+    with torch.cuda.graph(graph):
+        static_loss = loss_fn(model(static_x), static_y)
+        static_loss.backward()
+        optimizer.step()
+    return graph, static_x, static_y, static_loss
+
+
 def run_benchmark(name, model, batches, device, optimizer,
-                  loss_fn=torch.nn.MSELoss(), **kwargs):
-    """Benchmark a training loop: forward, loss, backward, step per batch."""
+                  loss_fn=torch.nn.MSELoss(), captured=False, **kwargs):
+    """Benchmark a training loop: forward, loss, backward, step per batch.
+
+    With `captured`, the step is replayed from one CUDA graph instead.
+    """
+    if captured:
+        graph, static_x, static_y, static_loss = capture_step(
+            model, batches, optimizer, loss_fn)
+
+        def run_epoch():
+            epoch_loss = 0.0
+            for x, y in batches:
+                static_x.copy_(x)
+                static_y.copy_(y)
+                graph.replay()
+                t = time.perf_counter()
+                epoch_loss += static_loss.item()
+                _ITEM[0] += time.perf_counter() - t
+            return epoch_loss / len(batches)
+
+        return run_epochs(name, run_epoch, list(model.parameters()), device,
+                          batches_per_epoch=len(batches),
+                          batch_size=batches[0][0].shape[0], **kwargs)
+
     def run_epoch():
         epoch_loss = 0.0
         for x, y in batches:

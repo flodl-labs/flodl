@@ -9,8 +9,17 @@ const DIM: i64 = 1024;
 const HIDDEN: i64 = 2048;
 
 pub fn run(device: Device) -> Result<BenchResult> {
+    bench(device, false)
+}
+
+/// The same row with the whole step replayed from one captured CUDA graph.
+pub fn run_graph(device: Device) -> Result<BenchResult> {
+    bench(device, true)
+}
+
+fn bench(device: Device, captured: bool) -> Result<BenchResult> {
     let config = BenchConfig {
-        name: "mlp".into(),
+        name: if captured { "mlp_graph" } else { "mlp" }.into(),
         batch_size: 256,
         batches_per_epoch: 50,
         ..Default::default()
@@ -46,6 +55,10 @@ pub fn run(device: Device) -> Result<BenchResult> {
             (x, y)
         })
         .collect();
+
+    if captured {
+        return crate::harness::run_captured(&config, &model, &params, &mut optimizer, &batches);
+    }
 
     run_benchmark(&config, &params, |_epoch, _warmup| {
         let mut total_loss = 0.0;

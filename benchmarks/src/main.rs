@@ -102,6 +102,14 @@ fn main() {
         ("feedback_fixed",   Box::new(tier2::feedback_loop_fixed::run)),
     ];
 
+    // Three of the rows again, with the step replayed from a captured
+    // CUDA graph. A capture needs the device.
+    if device != Device::CPU {
+        benchmarks.push(("mlp_graph", Box::new(tier1::mlp::run_graph)));
+        benchmarks.push(("gated_routing_graph", Box::new(tier2::gated_routing::run_graph)));
+        benchmarks.push(("feedback_fixed_graph", Box::new(tier2::feedback_loop_fixed::run_graph)));
+    }
+
     // The optimizer step alone, one row per optimizer.
     for &name in optim::NAMES {
         benchmarks.push((name, Box::new(move |device| optim::run(name, device))));
@@ -118,7 +126,9 @@ fn main() {
             Some(s) => s == name,
             None if run_all => true,
             None if tier1_only => tier1_names.contains(name),
-            None if tier2_only => !tier1_names.contains(name) && !is_optim(name),
+            None if tier2_only => {
+                !tier1_names.contains(name) && !is_optim(name) && !name.ends_with("_graph")
+            }
             None if optim_only => is_optim(name),
             _ => false,
         };

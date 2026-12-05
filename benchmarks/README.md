@@ -172,7 +172,7 @@ hand-written `nn.Module` subclasses -- the benchmark measures how much overhead
 | Benchmark | Architecture | What it measures |
 |-----------|-------------|------------------|
 | `residual_tower` | 8 residual blocks with LayerNorm | `also()` residual connections |
-| `gated_routing` | 3-expert soft gate with SoftmaxRouter | `gate()` mixture-of-experts |
+| `gated_routing` | 8-expert soft gate with SoftmaxRouter | `gate()` mixture-of-experts |
 | `iterative_refine` | Fixed 5-iteration refinement loop | `loop_body().for_n()` |
 | `feedback_fixed` | 10-iteration loop (no adaptive halt) | Fixed loop overhead isolation |
 
@@ -190,6 +190,23 @@ Adam and AdamW have a second row each, `optim_adam_fused` and
 `optim_adamw_fused`, where PyTorch runs with `fused=True`. flodl's Adam
 always uses libtorch's fused kernel, so the default rows compare what a
 user gets on each side and the fused rows compare the same kernel.
+
+### Captured CUDA graph
+
+Three of the rows above run a second time with the whole step (forward,
+loss, backward, optimizer step) captured once into a CUDA graph and
+replayed: `mlp_graph`, `gated_routing_graph` and `feedback_fixed_graph`.
+flodl uses `gpu_graph_capture`, PyTorch `torch.cuda.graph` with
+`Adam(capturable=True)`. Each step copies the batch into the graph's
+static input and target, replays, and reads the loss back.
+
+A replay runs no framework code, so these rows show what is left when
+the host cost is gone: both sides issue the same kernels and the times
+meet. The one remaining choice is the Adam kernel. flodl picks per
+tensor by size inside a capture as it does outside. PyTorch is given
+its faster kernel per row: the default on the two small models and
+`fused=True` on `mlp`, where the default is nearly 50% slower. The rows
+need a GPU and are skipped on CPU.
 
 ## Project structure
 
