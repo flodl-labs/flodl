@@ -73,12 +73,15 @@ fn describe_run(
 ) {
     // `actual_batches`, not `config.batches_per_epoch`: the latter is the CLI
     // *override* and reads 0 when the run uses the dataset-derived count.
+    // `actual_batches` counts one data pass; under `--epoch-splits` an epoch
+    // is one slice of it.
+    let batches_per_epoch = actual_batches / config.epoch_splits.max(1);
     let mut meta = serde_json::json!({
         "model": model_def.name,
         "mode": mode_str,
         "epochs": config.epochs,
         "batch_size": config.batch_size,
-        "batches_per_epoch": actual_batches,
+        "batches_per_epoch": batches_per_epoch,
         "lr": config.lr,
         "seed": config.seed,
     });

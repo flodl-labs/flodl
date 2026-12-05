@@ -64,6 +64,20 @@ impl ReportScheduler {
         }
     }
 
+    /// A scheduler for a run over `total_samples` per data pass, each pass
+    /// delivered as `epoch_splits` epochs. The epoch's work is the slice's
+    /// steps: sized to the whole pass, a split run would fire
+    /// `x / epoch_splits` reports per epoch instead of `x`.
+    pub fn for_epoch(
+        reports_per_epoch: usize,
+        total_samples: usize,
+        epoch_splits: usize,
+        batch_size: usize,
+    ) -> Self {
+        let steps_per_epoch = report_interval(total_samples / epoch_splits.max(1), batch_size, 1);
+        Self::new(reports_per_epoch, steps_per_epoch)
+    }
+
     /// Work between consecutive report thresholds (`epoch_work / x`).
     fn interval(&self) -> f64 {
         self.epoch_work / self.reports_per_epoch as f64
@@ -111,6 +125,26 @@ impl ReportScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_epoch_fires_its_full_count_of_reports() {
+        // 1600 samples in 4 splits at batch 10: an epoch is 40 steps.
+        let mut s = ReportScheduler::for_epoch(2, 1600, 4, 10);
+        assert!(!s.on_sync(19.0));
+        assert!(
+            s.on_sync(20.0),
+            "half an epoch's steps is the first threshold"
+        );
+        assert!(s.on_sync(40.0));
+        assert_eq!(s.fired_this_epoch(), 2);
+        // Unsplit, the same work is a quarter of the epoch: nothing is due.
+        let mut whole = ReportScheduler::for_epoch(2, 1600, 1, 10);
+        assert!(!whole.on_sync(39.0));
+        // Zero splits means unsplit, as everywhere else.
+        let mut zero = ReportScheduler::for_epoch(2, 1600, 0, 10);
+        assert!(!zero.on_sync(39.0));
+        assert!(zero.on_sync(80.0));
+    }
 
     #[test]
     fn interval_helper_matches_epoch_work_over_x() {
