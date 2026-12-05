@@ -58,6 +58,19 @@ impl Default for BenchConfig {
     }
 }
 
+/// Nanoseconds spent waiting in loss readbacks since process start.
+pub static ITEM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `loss.item()` with its wait accounted: the readback is where the host
+/// blocks on the device, so its share of a step says which side is the
+/// bottleneck.
+pub fn timed_item(loss: &flodl::Variable) -> flodl::Result<f64> {
+    let t = Instant::now();
+    let v = loss.item()?;
+    ITEM_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    Ok(v)
+}
+
 /// Run a single measurement pass (warmup + measured epochs).
 /// Returns (epoch_times_ms, final_loss).
 fn run_single_pass(
@@ -77,6 +90,8 @@ fn run_single_pass(
     let mut epoch_times = Vec::with_capacity(config.measured_epochs);
     let mut final_loss = 0.0;
 
+    let item0 = ITEM_NS.load(std::sync::atomic::Ordering::Relaxed);
+    let pass_start = Instant::now();
     for i in 0..config.measured_epochs {
         let start = Instant::now();
         final_loss = run_epoch(i, false)?;
@@ -85,6 +100,15 @@ fn run_single_pass(
         flodl::gpu_synchronize(0);
 
         epoch_times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    if std::env::var_os("FLODL_BENCH_PROF").is_some() {
+        let item = (ITEM_NS.load(std::sync::atomic::Ordering::Relaxed) - item0) as f64 / 1e6;
+        let total = pass_start.elapsed().as_secs_f64() * 1000.0;
+        let steps = (config.measured_epochs * config.batches_per_epoch) as f64;
+        eprintln!(
+            "    [prof] step {:.3} ms, readback wait {:.3} ms ({:.0}%), host {:.3} ms",
+            total / steps, item / steps, 100.0 * item / total, (total - item) / steps
+        );
     }
 
     Ok((epoch_times, final_loss))

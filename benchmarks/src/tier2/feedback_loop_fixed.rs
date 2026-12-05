@@ -64,7 +64,7 @@ pub fn run(device: Device) -> Result<BenchResult> {
             loss.backward()?;
             optimizer.step()?;
 
-            total_loss += loss.item()?;
+            total_loss += crate::harness::timed_item(&loss)?;
         }
         Ok(total_loss / batches.len() as f64)
     })

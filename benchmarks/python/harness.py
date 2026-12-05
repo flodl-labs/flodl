@@ -22,6 +22,11 @@ def get_device():
     return dev
 
 
+# Seconds spent waiting in loss readbacks since process start.
+_ITEM = [0.0]
+_STEPS = [0]
+
+
 def _run_single_pass(run_epoch, device, warmup_epochs, measured_epochs):
     """Run one pass: warmup + measured epochs. Returns (epoch_times, final_loss)."""
     for _ in range(warmup_epochs):
@@ -33,6 +38,7 @@ def _run_single_pass(run_epoch, device, warmup_epochs, measured_epochs):
     epoch_times = []
     final_loss = 0.0
 
+    item0, pass_start = _ITEM[0], time.perf_counter()
     for _ in range(measured_epochs):
         start = time.perf_counter()
         final_loss = run_epoch()
@@ -41,6 +47,14 @@ def _run_single_pass(run_epoch, device, warmup_epochs, measured_epochs):
             torch.cuda.synchronize()
 
         epoch_times.append((time.perf_counter() - start) * 1000)
+
+    import os
+    if os.environ.get("FLODL_BENCH_PROF") and _STEPS[0]:
+        item = (_ITEM[0] - item0) * 1000
+        total = (time.perf_counter() - pass_start) * 1000
+        steps = measured_epochs * _STEPS[0]
+        print(f"    [prof] step {total / steps:.3f} ms, readback wait {item / steps:.3f} ms "
+              f"({100 * item / total:.0f}%), host {(total - item) / steps:.3f} ms", file=sys.stderr)
 
     return epoch_times, final_loss
 
@@ -56,7 +70,9 @@ def run_benchmark(name, model, batches, device, optimizer,
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            t = time.perf_counter()
             epoch_loss += loss.item()
+            _ITEM[0] += time.perf_counter() - t
         return epoch_loss / len(batches)
 
     return run_epochs(name, run_epoch, list(model.parameters()), device,
@@ -73,6 +89,7 @@ def run_epochs(name, run_epoch, params, device, batches_per_epoch, batch_size,
     Runs `runs` passes (first is warmup, rest measured). Reports the best
     (lowest median) run to filter process-level noise.
     """
+    _STEPS[0] = batches_per_epoch
     param_count = sum(p.numel() for p in params)
     tensor_count = len(params)
     measured_runs = max(runs, 2) - 1  # first run is warmup
