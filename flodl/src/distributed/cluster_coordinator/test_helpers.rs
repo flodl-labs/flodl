@@ -248,12 +248,12 @@ impl ClusterCoordinator {
             eval_result_fn: config.eval_result_fn.clone(),
             eval_every_epochs: config.eval_every_epochs,
             report_scheduler: config.reports_per_epoch.map(|x| {
-                let steps_per_epoch = crate::monitor::cadence::report_interval(
+                crate::monitor::cadence::ReportScheduler::for_epoch(
+                    x,
                     config.total_samples,
+                    config.epoch_splits,
                     config.batch_size,
-                    1,
-                );
-                crate::monitor::cadence::ReportScheduler::new(x, steps_per_epoch)
+                )
             }),
             report_in_epoch_steps: 0.0,
             report_epoch_seen: 0,
