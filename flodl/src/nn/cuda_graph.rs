@@ -321,7 +321,12 @@ mod tests {
     /// Train a small model for `steps` Adam steps and return its weights:
     /// eagerly, or as one captured step replayed. `halve_at` halves the
     /// learning rate before that step.
-    fn adam_run(replayed: bool, steps: usize, halve_at: usize) -> Vec<f32> {
+    fn adam_run(
+        kernel: crate::nn::AdamKernel,
+        replayed: bool,
+        steps: usize,
+        halve_at: usize,
+    ) -> Vec<f32> {
         use crate::autograd::Variable;
         use crate::nn::{Adam, Linear, Module, Optimizer, mse_loss};
 
@@ -342,7 +347,7 @@ mod tests {
                 .copy_(&t, false)
                 .unwrap();
         }
-        let mut optimizer = Adam::new(&params, 0.05);
+        let mut optimizer = Adam::new(&params, 0.05).kernel(kernel);
         let x: Vec<f32> = (0..32).map(|i| (i % 5) as f32 * 0.25 - 0.5).collect();
         let y: Vec<f32> = (0..16).map(|i| (i % 3) as f32 * 0.5 - 0.5).collect();
         let input = Tensor::from_f32(&x, &[8, 4], dev).unwrap();
@@ -387,19 +392,26 @@ mod tests {
             return;
         }
         let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::nn::AdamKernel;
         // 12 steps, the rate halved before the 8th: a replay that froze the
-        // step count or the rate lands somewhere else.
-        let eager = adam_run(false, 12, 7);
-        let replayed = adam_run(true, 12, 7);
-        let worst = eager
-            .iter()
-            .zip(&replayed)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        assert!(worst < 1e-5, "replayed and eager weights differ by {worst}");
-        // And the steps did something.
-        let start = adam_run(false, 0, 0);
-        assert_ne!(eager, start);
+        // step count or the rate lands somewhere else. Each kernel keeps
+        // them on the device its own way.
+        let start = adam_run(AdamKernel::Auto, false, 0, 0);
+        for kernel in [AdamKernel::Auto, AdamKernel::Fused, AdamKernel::Foreach] {
+            let eager = adam_run(kernel, false, 12, 7);
+            let replayed = adam_run(kernel, true, 12, 7);
+            let worst = eager
+                .iter()
+                .zip(&replayed)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                worst < 1e-5,
+                "{kernel:?}: replayed and eager weights differ by {worst}"
+            );
+            // And the steps did something.
+            assert_ne!(eager, start);
+        }
     }
 
     #[test]

@@ -1477,6 +1477,18 @@ unsafe extern "C" {
         alpha: f64,
     ) -> *mut c_char;
 
+    pub fn flodl_foreach_mul_list_(
+        tensors1: *mut FlodlTensor,
+        tensors2: *mut FlodlTensor,
+        count: i32,
+    ) -> *mut c_char;
+
+    pub fn flodl_foreach_div_list_(
+        tensors1: *mut FlodlTensor,
+        tensors2: *mut FlodlTensor,
+        count: i32,
+    ) -> *mut c_char;
+
     pub fn flodl_foreach_norm(
         tensors: *mut FlodlTensor,
         count: i32,

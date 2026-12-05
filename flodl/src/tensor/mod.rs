@@ -1490,6 +1490,50 @@ impl Tensor {
         check_err(err)
     }
 
+    /// In-place multiply of two tensor lists: `tensors1[i] *= tensors2[i]`.
+    /// An entry of `tensors2` may be a scalar tensor, which broadcasts: the
+    /// factor then stays on the device instead of passing through the host.
+    pub fn foreach_mul_list_(tensors1: &[Tensor], tensors2: &[Tensor]) -> Result<()> {
+        if tensors1.is_empty() {
+            return Ok(());
+        }
+        if tensors1.len() != tensors2.len() {
+            return Err(TensorError::new(&format!(
+                "foreach_mul_list_: list length mismatch ({} vs {})",
+                tensors1.len(),
+                tensors2.len(),
+            )));
+        }
+        let mut h1: Vec<FlodlTensor> = tensors1.iter().map(|t| t.handle).collect();
+        let mut h2: Vec<FlodlTensor> = tensors2.iter().map(|t| t.handle).collect();
+        let err = unsafe {
+            ffi::flodl_foreach_mul_list_(h1.as_mut_ptr(), h2.as_mut_ptr(), h1.len() as i32)
+        };
+        check_err(err)
+    }
+
+    /// In-place divide of two tensor lists: `tensors1[i] /= tensors2[i]`.
+    /// An entry of `tensors2` may be a scalar tensor, which broadcasts: the
+    /// factor then stays on the device instead of passing through the host.
+    pub fn foreach_div_list_(tensors1: &[Tensor], tensors2: &[Tensor]) -> Result<()> {
+        if tensors1.is_empty() {
+            return Ok(());
+        }
+        if tensors1.len() != tensors2.len() {
+            return Err(TensorError::new(&format!(
+                "foreach_div_list_: list length mismatch ({} vs {})",
+                tensors1.len(),
+                tensors2.len(),
+            )));
+        }
+        let mut h1: Vec<FlodlTensor> = tensors1.iter().map(|t| t.handle).collect();
+        let mut h2: Vec<FlodlTensor> = tensors2.iter().map(|t| t.handle).collect();
+        let err = unsafe {
+            ffi::flodl_foreach_div_list_(h1.as_mut_ptr(), h2.as_mut_ptr(), h1.len() as i32)
+        };
+        check_err(err)
+    }
+
     /// Compute per-tensor norms. Returns a Vec of scalar tensors.
     /// Single batched kernel on CUDA instead of N separate norm calls.
     pub fn foreach_norm(tensors: &[Tensor], ord: f64) -> Result<Vec<Tensor>> {

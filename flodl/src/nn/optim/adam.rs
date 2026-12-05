@@ -45,6 +45,24 @@ pub enum AdamKernel {
     Foreach,
 }
 
+impl AdamKernel {
+    /// Which of `data`'s tensors take the fused kernel and which the
+    /// foreach kernels, as positions in `data`.
+    fn split(self, data: &[Tensor]) -> (Vec<usize>, Vec<usize>) {
+        use crate::tensor::Device;
+        let all: Vec<usize> = (0..data.len()).collect();
+        match self {
+            AdamKernel::Fused => (all, Vec::new()),
+            AdamKernel::Foreach => (Vec::new(), all),
+            AdamKernel::Auto if matches!(data[0].device(), Device::CUDA(_)) => {
+                let sizes: Vec<i64> = data.iter().map(Tensor::numel).collect();
+                split_by_kernel(&sizes)
+            }
+            AdamKernel::Auto => (all, Vec::new()),
+        }
+    }
+}
+
 /// Adam optimizer with bias correction (Kingma & Ba, 2014).
 ///
 /// Maintains per-parameter first and second moment estimates with
@@ -174,9 +192,9 @@ impl Adam {
     /// A step taken inside [`gpu_graph_capture`](crate::nn::gpu_graph_capture)
     /// turns this on by itself during the warmup runs. Set it by hand when
     /// capturing through [`GpuGraph`](crate::nn::GpuGraph) directly, before
-    /// the optimizer's first step. A capturable step always runs the fused
-    /// kernel; the update is the same as the default one up to float
-    /// rounding, on any device.
+    /// the optimizer's first step. A capturable step runs the kernels
+    /// [`Adam::kernel`] selects; the update is the same as the default one
+    /// up to float rounding, on any device.
     pub fn capturable(mut self, capturable: bool) -> Self {
         self.device.enabled = capturable;
         self
@@ -330,7 +348,7 @@ impl Adam {
     /// decay shrinks the weights directly; Adam's own kernel folds a decay
     /// into the gradient, and with none skips the term.
     fn adam_update(&mut self, weight_decay: f64, decoupled: bool) -> Result<()> {
-        use crate::tensor::{Device, Tensor};
+        use crate::tensor::Tensor;
 
         use crate::nn::cuda_graph::{CapturePhase, capture_phase};
 
@@ -355,16 +373,7 @@ impl Adam {
                 let m = super::state_list(&mut self.m, &idx, &grads)?;
                 let v = super::state_list(&mut self.v, &idx, &grads)?;
 
-                let all: Vec<usize> = (0..idx.len()).collect();
-                let (fused, foreach) = match kernel {
-                    AdamKernel::Fused => (all, Vec::new()),
-                    AdamKernel::Foreach => (Vec::new(), all),
-                    AdamKernel::Auto if matches!(data[0].device(), Device::CUDA(_)) => {
-                        let sizes: Vec<i64> = data.iter().map(Tensor::numel).collect();
-                        split_by_kernel(&sizes)
-                    }
-                    AdamKernel::Auto => (all, Vec::new()),
-                };
+                let (fused, foreach) = kernel.split(&data);
 
                 if !fused.is_empty() {
                     let steps: Vec<i64> = fused
@@ -438,7 +447,8 @@ impl Adam {
 
 impl Adam {
     /// The update with step counts and learning rate on the device: one
-    /// in-place increment of the counts, then the fused kernel reading them.
+    /// in-place increment of the counts, then the same kernels as the plain
+    /// update, reading the counts and the rate where they live.
     fn capturable_update(
         &mut self,
         weight_decay: f64,
@@ -447,12 +457,6 @@ impl Adam {
     ) -> Result<()> {
         use crate::nn::cuda_graph::CapturePhase;
 
-        if self.kernel == AdamKernel::Foreach {
-            return Err(crate::tensor::TensorError::new(
-                "Adam: a capturable step runs the fused kernel only; \
-                 AdamKernel::Foreach cannot be combined with it.",
-            ));
-        }
         let capturing = phase == CapturePhase::Capturing;
         let n = self.params.len();
         self.device.steps.resize_with(n, || None);
@@ -504,19 +508,65 @@ impl Adam {
             let lr_t = &self.device.lr[k].as_ref().unwrap().0;
 
             Tensor::foreach_add_scalar_(&counts, 1.0)?;
-            Tensor::fused_adam_capturable_(
-                &data,
-                &grads,
-                &m,
-                &v,
-                lr_t,
-                self.beta1,
-                self.beta2,
-                self.eps,
-                weight_decay,
-                &counts,
-                decoupled,
-            )?;
+            let (b1, b2, eps) = (self.beta1, self.beta2, self.eps);
+            let (fused, foreach) = self.kernel.split(&data);
+
+            if !fused.is_empty() {
+                Tensor::fused_adam_capturable_(
+                    &super::pick(&data, &fused),
+                    &super::pick(&grads, &fused),
+                    &super::pick(&m, &fused),
+                    &super::pick(&v, &fused),
+                    lr_t,
+                    b1,
+                    b2,
+                    eps,
+                    weight_decay,
+                    &super::pick(&counts, &fused),
+                    decoupled,
+                )?;
+            }
+
+            if !foreach.is_empty() {
+                let (p, g, m, v) = (
+                    super::pick(&data, &foreach),
+                    super::pick(&grads, &foreach),
+                    super::pick(&m, &foreach),
+                    super::pick(&v, &foreach),
+                );
+                let n = p.len();
+                let g = if weight_decay > 0.0 && decoupled {
+                    let shrink = lr_t.mul_scalar(-weight_decay)?.add_scalar(1.0)?;
+                    Tensor::foreach_mul_list_(&p, &vec![shrink; n])?;
+                    g
+                } else if weight_decay > 0.0 {
+                    std::borrow::Cow::Owned(Tensor::foreach_add_list(&g, &p, weight_decay)?)
+                } else {
+                    g
+                };
+                Tensor::foreach_lerp_scalar_(&m, &g, 1.0 - b1)?;
+                Tensor::foreach_mul_scalar_(&v, b2)?;
+                Tensor::foreach_addcmul_(&v, &g, &g, 1.0 - b2)?;
+
+                // The bias corrections of every tensor at once, from the
+                // counts: 1 - beta^t as -expm1(t ln beta). Then, as in the
+                // plain update, p -= m / ((sqrt(v) + eps sqrt(bc2)) / rate)
+                // with rate = lr sqrt(bc2) / bc1.
+                let counts = super::pick(&counts, &foreach);
+                let t = Tensor::stack(&counts.iter().collect::<Vec<_>>(), 0)?;
+                let bc1 = t.mul_scalar(b1.ln())?.expm1()?.neg()?;
+                let bc2_sqrt = t.mul_scalar(b2.ln())?.expm1()?.neg()?.sqrt()?;
+                let rate = lr_t.mul(&bc2_sqrt)?.div(&bc1)?;
+                let floor = bc2_sqrt.mul_scalar(eps)?;
+                let each = |x: &Tensor| -> Result<Vec<Tensor>> {
+                    (0..n as i64).map(|k| x.select(0, k)).collect()
+                };
+
+                let denom = Tensor::foreach_sqrt(&v)?;
+                Tensor::foreach_add_list_(&denom, &each(&floor)?, 1.0)?;
+                Tensor::foreach_div_list_(&denom, &each(&rate)?)?;
+                Tensor::foreach_addcdiv_(&p, &m, &denom, -1.0)?;
+            }
         }
         Ok(())
     }
@@ -1671,7 +1721,7 @@ mod tests {
     fn a_capturable_step_computes_the_same_update() {
         for weight_decay in [None, Some(0.1)] {
             let plain = run_steps(AdamKernel::Fused, weight_decay, 0, false);
-            for kernel in [AdamKernel::Auto, AdamKernel::Fused] {
+            for kernel in [AdamKernel::Auto, AdamKernel::Fused, AdamKernel::Foreach] {
                 let device = run_steps(kernel, weight_decay, 0, true);
                 let worst = worst_gap(&plain, &device);
                 assert!(
@@ -1680,17 +1730,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_capturable_step_refuses_the_foreach_kernel() {
-        let p = Parameter::new(ramp(&[4], 0.01), "p");
-        p.variable.set_grad(ramp(&[4], 0.003));
-        let mut opt = Adam::new(std::slice::from_ref(&p), 1e-2)
-            .kernel(AdamKernel::Foreach)
-            .capturable(true);
-        let err = opt.step().unwrap_err().to_string();
-        assert!(err.contains("fused kernel only"), "{err}");
     }
 
     /// A rate change, a save and reload into a fresh optimizer, and a state
