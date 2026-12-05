@@ -4,8 +4,8 @@ channel: 0.9.x
 sitemap: true
 layout: guide
 title: "Introspection and Tooling"
-prev_url: /guide/0.9.x/cli/cluster
-prev_title: "Cluster and Hardware Commands"
+prev_url: /guide/0.9.x/cli/ui
+prev_title: "The Operations Page"
 next_url: /guide/0.9.x/cli/manifest
 next_title: "The fdl.yml Manifest"
 anchors:

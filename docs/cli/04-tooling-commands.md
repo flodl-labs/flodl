@@ -151,4 +151,4 @@ Re-running `fdl completions` picks up new entries as `fdl.yml` evolves.
 
 ---
 
-Previous: [Cluster and Hardware Commands](03-cluster-commands.md) | Next: [The fdl.yml Manifest](05-manifest.md)
+Previous: [The Operations Page](07-ui.md) | Next: [The fdl.yml Manifest](05-manifest.md)

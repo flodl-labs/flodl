@@ -57,7 +57,8 @@ GUIDE_DIR = None
 # permalink directory, so the source's relative `charts/x.svg` would resolve
 # under the page; each channel carries its own copy instead, which also keeps
 # a frozen series showing the chart it shipped with.
-CHART_PREFIX = "docs/charts/"
+# Screenshots travel the same way, from docs/images/.
+ASSET_PREFIXES = {"docs/charts/": "charts", "docs/images/": "images"}
 
 # Borrow the fence-aware reader from the docs linter rather than writing a second
 # one. There must be exactly ONE fence-aware markdown parser in this repo: a
@@ -256,13 +257,14 @@ def rewrite_links(text, source_rel=None, source_to_permalink=None):
             for prefix, url in GITHUB_PREFIXES:
                 if resolved.startswith(prefix):
                     return f'[{label}]({url}{resolved[len(prefix):]}{anchor})'
-            if resolved.startswith(CHART_PREFIX) and GUIDE_DIR:
-                name = resolved[len(CHART_PREFIX):]
-                dst = os.path.join(GUIDE_DIR, "charts", name)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(REPO_ROOT, resolved), dst)
-                channel = os.path.basename(GUIDE_DIR)
-                return f'[{label}](/guide/{channel}/charts/{name})'
+            for prefix, subdir in ASSET_PREFIXES.items():
+                if resolved.startswith(prefix) and GUIDE_DIR:
+                    name = resolved[len(prefix):]
+                    dst = os.path.join(GUIDE_DIR, subdir, name)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copyfile(os.path.join(REPO_ROOT, resolved), dst)
+                    channel = os.path.basename(GUIDE_DIR)
+                    return f'[{label}](/guide/{channel}/{subdir}/{name})'
             return m.group(0)
 
         text = re.sub(
