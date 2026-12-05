@@ -972,10 +972,12 @@ impl<M: Module> GpuWorker<M> {
                     // (the outer optimizer is replicated state, like the model).
                     // Runs AFTER divergence (which host-syncs its reads via
                     // `.item()`, so overwriting params here cannot race those
-                    // reads) and BEFORE the copy_done event record below (so
-                    // compute_stream waits for the stepped params). The whole
-                    // step runs on comm_stream so it is ordered after the
-                    // AllReduce and before that event. `None` => plain
+                    // reads). The whole step runs on comm_stream so it is
+                    // ordered after the AllReduce, and the stream is
+                    // host-synchronized once the writeback is queued: the
+                    // next forward runs on compute_stream, which waits on
+                    // nothing here, so without that fence it could read some
+                    // parameters before the writeback and some after. `None` => plain
                     // averaging (today's behavior, no extra work). Taken out of
                     // `self` so the comm-stream guard can coexist with the
                     // prev_global field updates without overlapping borrows.
@@ -994,6 +996,13 @@ impl<M: Module> GpuWorker<M> {
                             for (p, ng) in param_tensors.iter().zip(&new_global) {
                                 p.copy_(ng, true)?;
                             }
+                        }
+                        // This function's callers read the parameters on other
+                        // streams (the next train step, a cadence eval, a
+                        // snapshot) and rely on it returning with every write
+                        // retired, as the plain-averaging path does.
+                        if let Some(stream) = &self.comm_stream {
+                            stream.synchronize()?;
                         }
                         self.outer_prev_global = Some(new_global);
                         // DiLoCo: disposable inner state. The new global is now
