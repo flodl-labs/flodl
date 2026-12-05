@@ -71,6 +71,51 @@ pub fn timed_item(loss: &flodl::Variable) -> flodl::Result<f64> {
     Ok(v)
 }
 
+/// Run a row whose whole step (forward, MSE loss, backward, optimizer step)
+/// is captured once into a CUDA graph and replayed.
+///
+/// Each step copies the batch into the graph's static input and target,
+/// replays, and reads the loss back, as the eager rows do every step.
+pub fn run_captured(
+    config: &BenchConfig,
+    model: &dyn flodl::Module,
+    params: &[flodl::Parameter],
+    optimizer: &mut dyn flodl::Optimizer,
+    batches: &[(flodl::Tensor, flodl::Tensor)],
+) -> flodl::Result<BenchResult> {
+    use flodl::Variable;
+
+    let static_x = batches[0].0.copy()?;
+    let static_y = batches[0].1.copy()?;
+    // The captured loss tensor is the one every replay writes, so it is
+    // kept alive and read after each replay.
+    let mut captured_loss = None;
+    let graph = flodl::gpu_graph_capture(3, None, || {
+        let input = Variable::new(static_x.clone(), false);
+        let target = Variable::new(static_y.clone(), false);
+        let pred = model.forward(&input)?;
+        let loss = flodl::mse_loss(&pred, &target)?;
+
+        optimizer.zero_grad();
+        loss.backward()?;
+        optimizer.step()?;
+        captured_loss = Some(loss);
+        Ok(())
+    })?;
+    let loss = captured_loss.expect("the capture ran the step");
+
+    run_benchmark(config, params, |_epoch, _warmup| {
+        let mut total_loss = 0.0;
+        for (x, y) in batches {
+            static_x.copy_(x, false)?;
+            static_y.copy_(y, false)?;
+            graph.replay()?;
+            total_loss += timed_item(&loss)?;
+        }
+        Ok(total_loss / batches.len() as f64)
+    })
+}
+
 /// Run a single measurement pass (warmup + measured epochs).
 /// Returns (epoch_times_ms, final_loss).
 fn run_single_pass(

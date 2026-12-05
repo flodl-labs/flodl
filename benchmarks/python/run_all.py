@@ -27,6 +27,10 @@ BENCHMARKS = {
     "feedback_fixed": feedback_loop_fixed,
 }
 
+# Rows run again with the step replayed from a captured CUDA graph.
+GRAPH = {"mlp_graph": mlp, "gated_routing_graph": gated_routing,
+         "feedback_fixed_graph": feedback_loop_fixed}
+
 TIER1 = {"mlp", "convnet", "gru_seq", "transformer", "lstm_seq", "conv_autoenc", "resnet20"}
 
 # The optimizer step alone, one row per optimizer.
@@ -49,6 +53,9 @@ def main():
     run_all = not tier1_only and not tier2_only and not optim_only and single is None
 
     runners = {name: module.run for name, module in BENCHMARKS.items()}
+    if device.type == "cuda":
+        for name, module in GRAPH.items():
+            runners[name] = lambda device, module=module: module.run(device, captured=True)
     for name in OPTIM:
         runners[name] = lambda device, name=name: optim_step.run(name, device)
 
@@ -60,7 +67,7 @@ def main():
         elif not run_all:
             if tier1_only and name not in TIER1:
                 continue
-            if tier2_only and (name in TIER1 or name in OPTIM):
+            if tier2_only and (name in TIER1 or name in OPTIM or name in GRAPH):
                 continue
             if optim_only and name not in OPTIM:
                 continue
