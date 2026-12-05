@@ -10,6 +10,13 @@
 //! - No conditional control flow during capture.
 //! - Warmup runs needed before capture (cuDNN autotuner, allocator).
 //! - CUDA only — returns error on CPU.
+//! - A replay runs kernels, not host code, and the capture itself records
+//!   a step without executing it. An optimizer stepped in the closure must
+//!   keep what changes from step to step on the device: `Adam` and `AdamW`
+//!   do so by themselves inside [`gpu_graph_capture`] (see
+//!   [`crate::nn::Adam::capturable`]); `NAdam`, `RAdam` and `Adagrad` with
+//!   `lr_decay` refuse the capture; the others replay at the learning rate
+//!   they were captured with.
 //!
 //! # Usage
 //!
@@ -44,6 +51,50 @@ use std::ptr;
 use flodl_sys as ffi;
 
 use crate::tensor::{Result, check_err};
+
+/// Where the current thread stands relative to a graph capture.
+///
+/// A captured graph records kernels and nothing else: host code does not
+/// run again on replay, and a host number passed to a kernel is frozen at
+/// its captured value. Code whose kernels depend on such numbers (an
+/// optimizer's step count, its learning rate) reads this to keep them on
+/// the device, or to refuse the capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CapturePhase {
+    /// No capture in progress on this thread.
+    Outside,
+    /// The warmup runs of [`gpu_graph_capture`]: executed normally, and the
+    /// last moment device-side state can be created or uploaded.
+    Warmup,
+    /// Kernels are being recorded.
+    Capturing,
+}
+
+thread_local! {
+    static CAPTURE_PHASE: std::cell::Cell<CapturePhase> =
+        const { std::cell::Cell::new(CapturePhase::Outside) };
+}
+
+/// The current thread's capture phase.
+pub(crate) fn capture_phase() -> CapturePhase {
+    CAPTURE_PHASE.with(|p| p.get())
+}
+
+/// Sets the capture phase for a scope and restores the previous one on
+/// drop, error paths included.
+pub(crate) struct PhaseGuard(CapturePhase);
+
+impl PhaseGuard {
+    pub(crate) fn enter(phase: CapturePhase) -> Self {
+        PhaseGuard(CAPTURE_PHASE.with(|p| p.replace(phase)))
+    }
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        CAPTURE_PHASE.with(|p| p.set(self.0));
+    }
+}
 
 /// Memory pool identifier for sharing allocations between CUDA graphs.
 ///
@@ -96,11 +147,14 @@ impl GpuGraph {
     pub fn capture_begin(&mut self, pool: Option<MemPoolId>, mode: CaptureMode) -> Result<()> {
         let (hi, lo) = pool.map_or((0, 0), |p| (p.hi, p.lo));
         let err = unsafe { ffi::flodl_gpu_graph_capture_begin(self.ptr, hi, lo, mode as i32) };
-        check_err(err)
+        check_err(err)?;
+        CAPTURE_PHASE.with(|p| p.set(CapturePhase::Capturing));
+        Ok(())
     }
 
     /// End capture and finalize the graph.
     pub fn capture_end(&mut self) -> Result<()> {
+        CAPTURE_PHASE.with(|p| p.set(CapturePhase::Outside));
         let err = unsafe { ffi::flodl_gpu_graph_capture_end(self.ptr) };
         check_err(err)
     }
@@ -171,8 +225,11 @@ where
 {
     // Warmup on the default stream first — this lets cuDNN autotuner
     // settle before we switch streams for capture.
-    for _ in 0..warmup_runs {
-        f()?;
+    {
+        let _warmup = PhaseGuard::enter(CapturePhase::Warmup);
+        for _ in 0..warmup_runs {
+            f()?;
+        }
     }
 
     // Synchronize before capture — on the CURRENT device, not a hardcoded
@@ -184,6 +241,8 @@ where
     // Capture: capture_begin switches to a side stream internally,
     // and capture_end restores the default stream.
     let mut graph = GpuGraph::new()?;
+    // Restores the phase if `f` fails partway through the capture.
+    let _capturing = PhaseGuard::enter(CapturePhase::Outside);
     graph.capture_begin(pool, CaptureMode::default())?;
     f()?;
     graph.capture_end()?;
@@ -257,6 +316,109 @@ mod tests {
             "c should be 2.0 after replay, got {:?}",
             &buf[..4]
         );
+    }
+
+    /// Train a small model for `steps` Adam steps and return its weights:
+    /// eagerly, or as one captured step replayed. `halve_at` halves the
+    /// learning rate before that step.
+    fn adam_run(replayed: bool, steps: usize, halve_at: usize) -> Vec<f32> {
+        use crate::autograd::Variable;
+        use crate::nn::{Adam, Linear, Module, Optimizer, mse_loss};
+
+        let dev = test_device();
+        let model = Linear::on_device(4, 2, dev).unwrap();
+        let params = model.parameters();
+        // Same start for both runs.
+        for (k, p) in params.iter().enumerate() {
+            let n = p.variable.numel();
+            let init: Vec<f32> = (0..n)
+                .map(|i| ((i + k as i64) % 7) as f32 * 0.1 - 0.3)
+                .collect();
+            let t = Tensor::from_f32(&init, &p.variable.data().shape(), dev).unwrap();
+            p.variable
+                .data()
+                .detach()
+                .unwrap()
+                .copy_(&t, false)
+                .unwrap();
+        }
+        let mut optimizer = Adam::new(&params, 0.05);
+        let x: Vec<f32> = (0..32).map(|i| (i % 5) as f32 * 0.25 - 0.5).collect();
+        let y: Vec<f32> = (0..16).map(|i| (i % 3) as f32 * 0.5 - 0.5).collect();
+        let input = Tensor::from_f32(&x, &[8, 4], dev).unwrap();
+        let target = Tensor::from_f32(&y, &[8, 2], dev).unwrap();
+
+        let one_step = |optimizer: &mut Adam| -> Result<()> {
+            let inp = Variable::new(input.clone(), false);
+            let tgt = Variable::new(target.clone(), false);
+            optimizer.zero_grad();
+            let loss = mse_loss(&model.forward(&inp)?, &tgt)?;
+            loss.backward()?;
+            optimizer.step()
+        };
+
+        const WARMUP: usize = 2;
+        if replayed {
+            // The warmup runs are real steps. The capture records one
+            // step without executing it.
+            let graph = gpu_graph_capture(WARMUP, None, || one_step(&mut optimizer)).unwrap();
+            for t in WARMUP..steps {
+                if t == halve_at {
+                    optimizer.set_lr(0.025);
+                }
+                graph.replay().unwrap();
+            }
+        } else {
+            for t in 0..steps {
+                if t == halve_at {
+                    optimizer.set_lr(0.025);
+                }
+                one_step(&mut optimizer).unwrap();
+            }
+        }
+        crate::tensor::gpu_synchronize(crate::tensor::current_gpu_device());
+        params[0].variable.data().to_f32_vec().unwrap()
+    }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn a_replayed_adam_step_matches_an_eager_one() {
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 12 steps, the rate halved before the 8th: a replay that froze the
+        // step count or the rate lands somewhere else.
+        let eager = adam_run(false, 12, 7);
+        let replayed = adam_run(true, 12, 7);
+        let worst = eager
+            .iter()
+            .zip(&replayed)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "replayed and eager weights differ by {worst}");
+        // And the steps did something.
+        let start = adam_run(false, 0, 0);
+        assert_ne!(eager, start);
+    }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn capturing_adam_without_a_warmup_step_is_refused() {
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::nn::{Adam, Optimizer};
+        let p = crate::nn::Parameter::new(Tensor::ones(&[4], test_opts()).unwrap(), "p");
+        p.variable
+            .set_grad(Tensor::ones(&[4], test_opts()).unwrap());
+        let mut optimizer = Adam::new(std::slice::from_ref(&p), 0.01);
+        let err = match gpu_graph_capture(0, None, || optimizer.step()) {
+            Ok(_) => panic!("a capture with no warmup step must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("at least one step before capturing"), "{err}");
     }
 
     #[test]

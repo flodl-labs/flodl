@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 
 use crate::autograd::{Variable, no_grad};
-use crate::tensor::Result;
+use crate::tensor::{Result, Tensor};
 
 use crate::nn::checkpoint::{
     read_f64_le, read_i64_le, read_tensor_state, read_u32_le, write_f64_le, write_i64_le,
@@ -69,6 +69,65 @@ pub struct Adam {
     steps: Vec<i64>,
     groups: Vec<GroupMeta>,
     kernel: AdamKernel,
+    device: DeviceState,
+}
+
+/// The step counts and learning rates of a capturable optimizer, held on
+/// the parameters' device.
+///
+/// A captured CUDA graph replays kernels, not host code: a step count or a
+/// rate passed to a kernel as a number is frozen at its captured value, and
+/// the host counter does not advance on replay. Here each parameter's count
+/// is a scalar the step increments in place, and each group's rate a scalar
+/// the kernel reads, so a replay sees the current value of both. Once a
+/// parameter has a device count, that count is the truth and `Adam::steps`
+/// is no longer advanced for it.
+#[derive(Default)]
+struct DeviceState {
+    enabled: bool,
+    /// Per parameter: its step count as a float32 scalar.
+    steps: Vec<Option<Tensor>>,
+    /// Per learning-rate span: the rate as a scalar, and the value it holds.
+    lr: Vec<Option<(Tensor, f64)>>,
+}
+
+impl DeviceState {
+    fn new(enabled: bool) -> Self {
+        DeviceState {
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    /// Write a new rate into the scalar of span `k`, if it exists. A failed
+    /// write leaves the entry marked stale, so the next eager step retries
+    /// and reports it.
+    fn write_lr(&mut self, k: usize, lr: f64) {
+        if let Some(Some((t, held))) = self.lr.get_mut(k)
+            && *held != lr
+        {
+            *held = if t.fill_(lr).is_ok() { lr } else { f64::NAN };
+        }
+    }
+}
+
+fn scalar_on(like: &Tensor, value: f64) -> Result<Tensor> {
+    Tensor::full(
+        &[],
+        value,
+        crate::tensor::TensorOptions {
+            dtype: crate::tensor::DType::Float32,
+            device: like.device(),
+        },
+    )
+}
+
+fn needs_warmup(what: &str) -> crate::tensor::TensorError {
+    crate::tensor::TensorError::new(&format!(
+        "Adam: {what} would be created inside a CUDA graph capture, and a replay would \
+         recreate it every time. Run at least one step before capturing \
+         (`gpu_graph_capture` with `warmup_runs >= 1`)."
+    ))
 }
 
 impl Adam {
@@ -86,6 +145,7 @@ impl Adam {
             steps: vec![0; n],
             groups: vec![],
             kernel: AdamKernel::Auto,
+            device: DeviceState::default(),
         }
     }
 
@@ -97,12 +157,28 @@ impl Adam {
             eps: 1e-8,
             groups: vec![],
             kernel: AdamKernel::Auto,
+            capturable: false,
         }
     }
 
     /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
     pub fn kernel(mut self, kernel: AdamKernel) -> Self {
         self.kernel = kernel;
+        self
+    }
+
+    /// Keep the step counts and the learning rate on the device, so a step
+    /// can be captured in a CUDA graph and replayed (default: off; PyTorch's
+    /// `capturable=True`).
+    ///
+    /// A step taken inside [`gpu_graph_capture`](crate::nn::gpu_graph_capture)
+    /// turns this on by itself during the warmup runs. Set it by hand when
+    /// capturing through [`GpuGraph`](crate::nn::GpuGraph) directly, before
+    /// the optimizer's first step. A capturable step always runs the fused
+    /// kernel; the update is the same as the default one up to float
+    /// rounding, on any device.
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.device.enabled = capturable;
         self
     }
 
@@ -119,6 +195,7 @@ pub struct AdamBuilder {
     eps: f64,
     groups: Vec<(Vec<Variable>, f64)>,
     kernel: AdamKernel,
+    capturable: bool,
 }
 
 impl AdamBuilder {
@@ -138,6 +215,14 @@ impl AdamBuilder {
     /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
     pub fn kernel(mut self, kernel: AdamKernel) -> Self {
         self.kernel = kernel;
+        self
+    }
+
+    /// Keep the step counts and the learning rate on the device, so a step
+    /// can be captured in a CUDA graph (default: off). See
+    /// [`Adam::capturable`].
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.capturable = capturable;
         self
     }
 
@@ -176,6 +261,7 @@ impl AdamBuilder {
             steps: vec![0; n],
             groups,
             kernel: self.kernel,
+            device: DeviceState::new(self.capturable),
         }
     }
 }
@@ -191,11 +277,20 @@ impl Optimizer for Adam {
     fn reset_state(&mut self) {
         // First + second moment estimates back to fresh, step counts to 0
         // (bias correction restarts). Lengths preserved for per-param indexing.
-        for slot in &mut self.m {
-            *slot = None;
+        // A captured graph holds the state tensors themselves, so a
+        // capturable optimizer clears them in place; dropping them would
+        // leave the graph stepping the old ones. A tensor that cannot be
+        // cleared is dropped, and the next eager step recreates it.
+        let in_place = self.device.enabled;
+        for slot in self.m.iter_mut().chain(self.v.iter_mut()) {
+            if !(in_place && slot.as_ref().is_some_and(|t| t.fill_(0.0).is_ok())) {
+                *slot = None;
+            }
         }
-        for slot in &mut self.v {
-            *slot = None;
+        for slot in &mut self.device.steps {
+            if !slot.as_ref().is_some_and(|t| t.fill_(0.0).is_ok()) {
+                *slot = None;
+            }
         }
         self.steps.fill(0);
     }
@@ -211,11 +306,17 @@ impl Optimizer for Adam {
         for g in &mut self.groups {
             g.lr = lr;
         }
+        // A replay runs no host code, so the device scalars are written
+        // here, not at the next step.
+        for k in 0..self.device.lr.len() {
+            self.device.write_lr(k, lr);
+        }
     }
 
     fn set_group_lr(&mut self, group: usize, lr: f64) {
         if let Some(g) = self.groups.get_mut(group) {
             g.lr = lr;
+            self.device.write_lr(group, lr);
         }
     }
 
@@ -231,8 +332,20 @@ impl Adam {
     fn adam_update(&mut self, weight_decay: f64, decoupled: bool) -> Result<()> {
         use crate::tensor::{Device, Tensor};
 
+        use crate::nn::cuda_graph::{CapturePhase, capture_phase};
+
         let kernel = self.kernel;
         let (b1, b2, eps) = (self.beta1, self.beta2, self.eps);
+        // A step inside a capture scope must not hand host numbers to its
+        // kernels. The warmup runs are where this turns on: their steps
+        // execute normally, so the device state can still be created.
+        let phase = capture_phase();
+        if phase != CapturePhase::Outside {
+            self.device.enabled = true;
+        }
+        if self.device.enabled {
+            return no_grad(|| self.capturable_update(weight_decay, decoupled, phase));
+        }
         no_grad(|| {
             for (range, lr) in super::lr_spans(&self.groups, self.params.len(), self.lr) {
                 let (idx, data, grads) = super::with_grads(&self.params, range)?;
@@ -323,6 +436,100 @@ impl Adam {
     }
 }
 
+impl Adam {
+    /// The update with step counts and learning rate on the device: one
+    /// in-place increment of the counts, then the fused kernel reading them.
+    fn capturable_update(
+        &mut self,
+        weight_decay: f64,
+        decoupled: bool,
+        phase: crate::nn::cuda_graph::CapturePhase,
+    ) -> Result<()> {
+        use crate::nn::cuda_graph::CapturePhase;
+
+        if self.kernel == AdamKernel::Foreach {
+            return Err(crate::tensor::TensorError::new(
+                "Adam: a capturable step runs the fused kernel only; \
+                 AdamKernel::Foreach cannot be combined with it.",
+            ));
+        }
+        let capturing = phase == CapturePhase::Capturing;
+        let n = self.params.len();
+        self.device.steps.resize_with(n, || None);
+        let spans = super::lr_spans(&self.groups, n, self.lr);
+        self.device.lr.resize_with(spans.len(), || None);
+
+        for (k, (range, lr)) in spans.into_iter().enumerate() {
+            let (idx, data, grads) = super::with_grads(&self.params, range)?;
+            if idx.is_empty() {
+                continue;
+            }
+            if capturing && idx.iter().any(|&i| self.m[i].is_none()) {
+                return Err(needs_warmup("moment state"));
+            }
+            let m = super::state_list(&mut self.m, &idx, &grads)?;
+            let v = super::state_list(&mut self.v, &idx, &grads)?;
+
+            let mut counts = Vec::with_capacity(idx.len());
+            for (&i, like) in idx.iter().zip(&data) {
+                if self.device.steps[i].is_none() {
+                    if capturing {
+                        return Err(needs_warmup("a step counter"));
+                    }
+                    self.device.steps[i] = Some(scalar_on(like, self.steps[i] as f64)?);
+                }
+                counts.push(self.device.steps[i].clone().unwrap());
+            }
+
+            match &mut self.device.lr[k] {
+                slot @ None => {
+                    if capturing {
+                        return Err(needs_warmup("the learning rate scalar"));
+                    }
+                    *slot = Some((scalar_on(&data[0], lr)?, lr));
+                }
+                Some((t, held)) if *held != lr => {
+                    if capturing {
+                        return Err(crate::tensor::TensorError::new(
+                            "Adam: the learning rate changed inside a CUDA graph capture. \
+                             Set it before capturing or between replays, not in the \
+                             captured closure.",
+                        ));
+                    }
+                    t.fill_(lr)?;
+                    *held = lr;
+                }
+                Some(_) => {}
+            }
+            let lr_t = &self.device.lr[k].as_ref().unwrap().0;
+
+            Tensor::foreach_add_scalar_(&counts, 1.0)?;
+            Tensor::fused_adam_capturable_(
+                &data,
+                &grads,
+                &m,
+                &v,
+                lr_t,
+                self.beta1,
+                self.beta2,
+                self.eps,
+                weight_decay,
+                &counts,
+                decoupled,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Parameter `i`'s step count, from the device when it lives there.
+    fn step_count(&self, i: usize) -> Result<i64> {
+        match self.device.steps.get(i) {
+            Some(Some(t)) => Ok(t.item()?.round() as i64),
+            _ => Ok(self.steps[i]),
+        }
+    }
+}
+
 /// [`AdamKernel::Auto`] on a GPU: which tensors, given their element counts,
 /// go to the fused kernel and which to the foreach kernels.
 ///
@@ -384,7 +591,7 @@ impl Stateful for Adam {
         for i in 0..self.params.len() {
             write_tensor_state(w, self.m[i].as_ref())?;
             write_tensor_state(w, self.v[i].as_ref())?;
-            write_i64_le(w, self.steps[i])?;
+            write_i64_le(w, self.step_count(i)?)?;
         }
         // Groups
         super::write_groups(w, &self.groups)?;
@@ -403,12 +610,32 @@ impl Stateful for Adam {
         self.lr = read_f64_le(r)?;
         for i in 0..self.params.len() {
             let dev = self.params[i].data().device();
-            self.m[i] = read_tensor_state(r, dev)?;
-            self.v[i] = read_tensor_state(r, dev)?;
+            // A captured graph holds the moment tensors themselves: a
+            // capturable optimizer loads into the ones it has.
+            for slot in [&mut self.m[i], &mut self.v[i]] {
+                let loaded = read_tensor_state(r, dev)?;
+                match (slot.as_ref(), &loaded) {
+                    (Some(held), Some(new))
+                        if self.device.enabled && held.shape() == new.shape() =>
+                    {
+                        held.copy_(new, false)?;
+                    }
+                    _ => *slot = loaded,
+                }
+            }
             self.steps[i] = read_i64_le(r)?;
+            if let Some(Some(t)) = self.device.steps.get(i) {
+                t.fill_(self.steps[i] as f64)?;
+            }
         }
         // Groups
         self.groups = super::read_groups(r, self.params.len(), "Adam")?;
+        // The rates may have changed with the groups: rewrite the device
+        // scalars from them.
+        let spans = super::lr_spans(&self.groups, self.params.len(), self.lr);
+        for (k, (_, lr)) in spans.into_iter().enumerate() {
+            self.device.write_lr(k, lr);
+        }
         Ok(())
     }
 }
@@ -443,6 +670,14 @@ impl AdamW {
         self
     }
 
+    /// Keep the step counts and the learning rate on the device, so a step
+    /// can be captured in a CUDA graph (default: off). See
+    /// [`Adam::capturable`].
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.adam.device.enabled = capturable;
+        self
+    }
+
     /// Create a builder for AdamW with per-group learning rates.
     pub fn with_groups(weight_decay: f64) -> AdamWBuilder {
         AdamWBuilder {
@@ -452,6 +687,7 @@ impl AdamW {
             weight_decay,
             groups: vec![],
             kernel: AdamKernel::Auto,
+            capturable: false,
         }
     }
 
@@ -469,6 +705,7 @@ pub struct AdamWBuilder {
     weight_decay: f64,
     groups: Vec<(Vec<Variable>, f64)>,
     kernel: AdamKernel,
+    capturable: bool,
 }
 
 impl AdamWBuilder {
@@ -488,6 +725,14 @@ impl AdamWBuilder {
     /// Choose the GPU kernels a step runs on (default: [`AdamKernel::Auto`]).
     pub fn kernel(mut self, kernel: AdamKernel) -> Self {
         self.kernel = kernel;
+        self
+    }
+
+    /// Keep the step counts and the learning rate on the device, so a step
+    /// can be captured in a CUDA graph (default: off). See
+    /// [`Adam::capturable`].
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.capturable = capturable;
         self
     }
 
@@ -527,6 +772,7 @@ impl AdamWBuilder {
                 steps: vec![0; n],
                 groups,
                 kernel: self.kernel,
+                device: DeviceState::new(self.capturable),
             },
             weight_decay: self.weight_decay,
         }
@@ -1336,6 +1582,17 @@ mod tests {
     /// sends the small ones to the fused kernel and the large one to the
     /// foreach kernels within the same step.
     fn run_kernel(kernel: AdamKernel, weight_decay: Option<f64>, riders: usize) -> Vec<Vec<f32>> {
+        run_steps(kernel, weight_decay, riders, false)
+    }
+
+    /// [`run_kernel`], with the step counts and rates on the device when
+    /// `capturable`.
+    fn run_steps(
+        kernel: AdamKernel,
+        weight_decay: Option<f64>,
+        riders: usize,
+        capturable: bool,
+    ) -> Vec<Vec<f32>> {
         let mut shapes: Vec<&[i64]> = vec![&[3, 2], &[300, 300], &[7], &[5]];
         shapes.extend(std::iter::repeat_n(&[4i64][..], riders));
         let params: Vec<Parameter> = shapes
@@ -1346,6 +1603,7 @@ mod tests {
             Some(wd) => {
                 let mut opt = AdamW::with_groups(wd)
                     .kernel(kernel)
+                    .capturable(capturable)
                     .group(&params[..2], 1e-2)
                     .group(&params[2..], 3e-2)
                     .build();
@@ -1354,6 +1612,7 @@ mod tests {
             None => {
                 let mut opt = Adam::with_groups()
                     .kernel(kernel)
+                    .capturable(capturable)
                     .group(&params[..2], 1e-2)
                     .group(&params[2..], 3e-2)
                     .build();
@@ -1398,6 +1657,108 @@ mod tests {
         let moved = run_kernel(AdamKernel::Foreach, None, 0);
         let start = ramp(&[3, 2], 0.01).to_f32_vec().unwrap();
         assert_ne!(moved[0], start);
+    }
+
+    fn worst_gap(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
+        a.iter()
+            .flatten()
+            .zip(b.iter().flatten())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    }
+
+    #[test]
+    fn a_capturable_step_computes_the_same_update() {
+        for weight_decay in [None, Some(0.1)] {
+            let plain = run_steps(AdamKernel::Fused, weight_decay, 0, false);
+            for kernel in [AdamKernel::Auto, AdamKernel::Fused] {
+                let device = run_steps(kernel, weight_decay, 0, true);
+                let worst = worst_gap(&plain, &device);
+                assert!(
+                    worst < 1e-5,
+                    "capturable {kernel:?} (decay {weight_decay:?}) differs by {worst}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_capturable_step_refuses_the_foreach_kernel() {
+        let p = Parameter::new(ramp(&[4], 0.01), "p");
+        p.variable.set_grad(ramp(&[4], 0.003));
+        let mut opt = Adam::new(std::slice::from_ref(&p), 1e-2)
+            .kernel(AdamKernel::Foreach)
+            .capturable(true);
+        let err = opt.step().unwrap_err().to_string();
+        assert!(err.contains("fused kernel only"), "{err}");
+    }
+
+    /// A rate change, a save and reload into a fresh optimizer, and a state
+    /// reset, each followed by steps: the whole life of the device state.
+    fn life_cycle(capturable: bool) -> (Vec<Vec<f32>>, i64) {
+        let params = vec![
+            Parameter::new(ramp(&[3, 2], 0.01), "a"),
+            Parameter::new(ramp(&[5], 0.01), "b"),
+        ];
+        let grads = |t: usize| {
+            for (p, shape) in params.iter().zip([&[3i64, 2][..], &[5][..]]) {
+                p.variable.set_grad(ramp(shape, 0.003 * (t + 1) as f32));
+            }
+        };
+        let fresh = || Adam::new(&params, 1e-2).capturable(capturable);
+
+        let mut opt = fresh();
+        for t in 0..3 {
+            grads(t);
+            opt.step().unwrap();
+        }
+        opt.set_lr(5e-3);
+        for t in 3..5 {
+            grads(t);
+            opt.step().unwrap();
+        }
+        let count = opt.step_count(0).unwrap();
+        if capturable {
+            assert_eq!(
+                opt.steps[0], 0,
+                "the device count is the truth, the host one is idle"
+            );
+        }
+
+        let mut bytes = Vec::new();
+        opt.save_state(&mut bytes).unwrap();
+        let mut opt = fresh();
+        opt.load_state(&mut bytes.as_slice()).unwrap();
+        assert_eq!(opt.step_count(0).unwrap(), count);
+        for t in 5..7 {
+            grads(t);
+            opt.step().unwrap();
+        }
+
+        // Reloading into an optimizer that already stepped writes into its
+        // device state, then a reset clears it.
+        opt.load_state(&mut bytes.as_slice()).unwrap();
+        assert_eq!(opt.step_count(0).unwrap(), count);
+        opt.reset_state();
+        assert_eq!(opt.step_count(0).unwrap(), 0);
+        for t in 7..9 {
+            grads(t);
+            opt.step().unwrap();
+        }
+        let out = params
+            .iter()
+            .map(|p| p.variable.data().to_f32_vec().unwrap())
+            .collect();
+        (out, count)
+    }
+
+    #[test]
+    fn device_state_follows_rate_changes_reloads_and_resets() {
+        let (plain, plain_count) = life_cycle(false);
+        let (device, device_count) = life_cycle(true);
+        assert_eq!((plain_count, device_count), (5, 5));
+        let worst = worst_gap(&plain, &device);
+        assert!(worst < 1e-5, "the two differ by {worst}");
     }
 
     #[test]

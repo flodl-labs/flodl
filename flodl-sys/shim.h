@@ -682,6 +682,16 @@ char* flodl_fused_adamw_(FlodlTensor* params, FlodlTensor* grads,
                           double weight_decay, const int64_t* steps,
                           FlodlTensor grad_scale, FlodlTensor found_inf);
 
+// Fused Adam (adamw = 0) or AdamW (adamw = 1) reading its step counts and
+// learning rate from device tensors: `steps[i]` is a float32 scalar on
+// param i's device, `lr` a scalar on the same device. Safe to capture in a
+// CUDA graph, where a host value passed by argument would be frozen.
+char* flodl_fused_adam_capturable_(FlodlTensor* params, FlodlTensor* grads,
+                                   FlodlTensor* exp_avgs, FlodlTensor* exp_avg_sqs,
+                                   int count, FlodlTensor lr,
+                                   double beta1, double beta2, double eps,
+                                   double weight_decay, FlodlTensor* steps, int adamw);
+
 // --- Pinned memory ---
 
 // Copy a CPU tensor into page-locked (pinned) memory.
