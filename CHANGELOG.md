@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`reports_per_epoch` fires its full count under epoch splits.** The report interval was sized to the whole data pass, so a run split into N epochs sent about one Nth of the reports asked for in each. It is now sized to the epoch. ddp-bench's dashboard card had the same slip and showed the per-pass batch count as `batches_per_epoch`.
 - **The benchmark suite compares both frameworks on the same cuBLAS.** In the bench image PyTorch inherited a library path that made it load the CUDA toolkit's `libcublasLt` (12.8.3) instead of the one its wheel ships (12.8.4), the build flodl's libtorch bundles. The two differ by -10% to +45% per model, so the deltas mixed the frameworks with the libraries. PyTorch now runs on its own libraries, each side reports the cuBLAS its process loaded, and the report header names both and flags a mismatch.
 - **NCCL averaging with an outer optimizer fences the outer step before the next forward.** With SlowMo or DiLoCo each rank writes the stepped global into its parameters on the communication stream, and nothing made the training stream wait for it: the next forward, or a cadence eval, could read some parameters before that write and some after. The stream is now synchronized once per reduce, after the write is queued. Plain NCCL averaging and the CPU modes were not affected.
 
