@@ -595,16 +595,21 @@ may do inside the closure:
   correction and a `set_lr` between replays takes effect. With
   `GpuGraph` used directly, build the optimizer with `.capturable(true)`
   (PyTorch's `capturable=True`) and step it once before capturing.
-- **`SGD`, `RMSprop` and `Adagrad` without `lr_decay` replay correctly at
-  a constant rate.** Their rate is recorded with the graph: a later
-  `set_lr` does not reach the replays, so capture again after changing it.
+- **`SGD`, `RMSprop` and `Adagrad` without `lr_decay` can be captured
+  too.** They keep their learning rate on the device the same way, so a
+  `set_lr` between replays takes effect, and `.capturable(true)` is the
+  same switch for `GpuGraph` used directly.
 - **`NAdam`, `RAdam` and `Adagrad` with `lr_decay` refuse the capture**:
   their update follows the step count, which a replay would freeze.
 - **At least one warmup run is required** for any optimizer that keeps
   state. State created inside the capture would be created again by
   every replay.
 
-Expect 2-5x speedup for models with many small kernels (RNNs, GRUs).
+A replay removes the host time a step spends issuing kernels, and
+nothing else. flodl's eager step already spends little there: on the
+benchmark suite's small models a captured step ranges from 6% slower
+to 14% faster than the eager one, and on a model the GPU is busy with
+it changes nothing. Measure before adopting it.
 All tensors involved in the captured region must have fixed shapes -
 dynamic shapes require a new capture. Tests that use CUDA graphs must
 run single-threaded (`fdl gpu-test-serial`).

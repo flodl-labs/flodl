@@ -158,6 +158,143 @@ fn refuse_capture(optimizer: &str, why: &str) -> Result<()> {
     )))
 }
 
+/// The learning rates of an optimizer stepped inside a CUDA graph capture,
+/// as scalars on the parameters' device, one per rate span.
+///
+/// A captured graph replays kernels and runs no host code: a rate handed
+/// to a kernel as a number is the captured one for good, whatever `set_lr`
+/// says afterwards. A rate the kernels read from a device scalar follows
+/// every later write. It turns on at the first step taken in a capture
+/// scope, which is a warmup run, and stays on.
+#[derive(Default)]
+struct DeviceLr {
+    on: bool,
+    /// Per span: the scalar, and the rate it holds.
+    slots: Vec<Option<(Tensor, f64)>>,
+}
+
+impl DeviceLr {
+    /// Whether a capture may hold this optimizer's tensors.
+    fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Write a new rate into the scalar of span `k`, if it exists. A failed
+    /// write leaves the entry marked stale, so the next eager step retries
+    /// and reports it.
+    fn write(&mut self, k: usize, lr: f64) {
+        if let Some(Some((t, held))) = self.slots.get_mut(k)
+            && *held != lr
+        {
+            *held = if t.fill_(lr).is_ok() { lr } else { f64::NAN };
+        }
+    }
+
+    fn write_all(&mut self, lr: f64) {
+        for k in 0..self.slots.len() {
+            self.write(k, lr);
+        }
+    }
+
+    /// The scalar of span `k`, holding `lr`, for a step in or after a
+    /// capture scope; `None` for an optimizer never stepped in one.
+    fn for_step(
+        &mut self,
+        optimizer: &str,
+        k: usize,
+        like: &Tensor,
+        lr: f64,
+    ) -> Result<Option<Tensor>> {
+        use crate::nn::cuda_graph::{CapturePhase, capture_phase};
+        let phase = capture_phase();
+        if phase != CapturePhase::Outside {
+            self.on = true;
+        }
+        if !self.on {
+            return Ok(None);
+        }
+        let capturing = phase == CapturePhase::Capturing;
+        if self.slots.len() <= k {
+            self.slots.resize_with(k + 1, || None);
+        }
+        match &mut self.slots[k] {
+            slot @ None => {
+                if capturing {
+                    return Err(crate::tensor::TensorError::new(&format!(
+                        "{optimizer}: the learning rate scalar would be created inside a CUDA \
+                         graph capture, and a replay would recreate it every time. Run at \
+                         least one step before capturing: `gpu_graph_capture` with \
+                         `warmup_runs >= 1`, or with `GpuGraph` used directly, build the \
+                         optimizer with `.capturable(true)` and step it once first."
+                    )));
+                }
+                let opts = crate::tensor::TensorOptions {
+                    dtype: crate::tensor::DType::Float32,
+                    device: like.device(),
+                };
+                *slot = Some((Tensor::full(&[], lr, opts)?, lr));
+            }
+            Some((t, held)) if *held != lr => {
+                if capturing {
+                    return Err(crate::tensor::TensorError::new(&format!(
+                        "{optimizer}: the learning rate changed inside a CUDA graph capture. \
+                         Set it before capturing or between replays, not in the captured \
+                         closure."
+                    )));
+                }
+                t.fill_(lr)?;
+                *held = lr;
+            }
+            Some(_) => {}
+        }
+        Ok(self.slots[k].as_ref().map(|(t, _)| t.clone()))
+    }
+}
+
+/// `p -= lr * num / denom`, consuming `denom`. With a device rate the
+/// division by it happens on the device: `p -= num / (denom / lr)`.
+fn addcdiv_at_rate(
+    p: &[Tensor],
+    num: &[Tensor],
+    denom: &[Tensor],
+    lr: f64,
+    lr_t: Option<&Tensor>,
+) -> Result<()> {
+    match lr_t {
+        Some(t) => {
+            Tensor::foreach_div_list_(denom, &vec![t.clone(); p.len()])?;
+            Tensor::foreach_addcdiv_(p, num, denom, -1.0)
+        }
+        None => Tensor::foreach_addcdiv_(p, num, denom, -lr),
+    }
+}
+
+/// Forget optimizer state. A captured graph holds the state tensors
+/// themselves, so with `in_place` they are zeroed where they are; dropping
+/// them would leave the graph stepping the old ones. A tensor that cannot
+/// be zeroed is dropped, and the next eager step recreates it.
+fn clear_state(slots: &mut [Option<Tensor>], in_place: bool) {
+    for slot in slots {
+        if !(in_place && slot.as_ref().is_some_and(|t| t.fill_(0.0).is_ok())) {
+            *slot = None;
+        }
+    }
+}
+
+/// Install loaded optimizer state, into the tensor already held when a
+/// captured graph may reference it.
+fn load_slot(slot: &mut Option<Tensor>, loaded: Option<Tensor>, in_place: bool) -> Result<()> {
+    match (slot.as_ref(), &loaded) {
+        (Some(held), Some(new)) if in_place && held.shape() == new.shape() => {
+            held.copy_(new, false)
+        }
+        _ => {
+            *slot = loaded;
+            Ok(())
+        }
+    }
+}
+
 /// Advance the step count of every parameter in `idx` and bucket their
 /// list positions by the new count, in ascending count order. Optimizers
 /// whose coefficients depend on a parameter's own step count update each
@@ -737,6 +874,71 @@ mod capture_tests {
             }
             let _scope = PhaseGuard::enter(CapturePhase::Capturing);
             opt.step().unwrap();
+        }
+    }
+
+    /// Five steps with the rate cut before the fourth. With `device`, the
+    /// first step runs in a warmup scope, which moves the rate to a device
+    /// scalar for the rest of the optimizer's life.
+    fn five_steps(
+        make: &dyn Fn(&[crate::nn::Parameter]) -> Box<dyn Optimizer>,
+        device: bool,
+    ) -> Vec<f32> {
+        let start = Tensor::from_f32(
+            &[0.3, -0.2, 0.1, 0.4, -0.5, 0.25],
+            &[1, 6],
+            crate::tensor::test_device(),
+        )
+        .unwrap();
+        let p = crate::nn::Parameter::new(start, "p");
+        let mut opt = make(std::slice::from_ref(&p));
+        for t in 0..5 {
+            if t == 3 {
+                opt.set_lr(0.02);
+            }
+            set_grad(
+                &p,
+                &[0.5, -1.0, 1.5, 2.0, -0.25, 0.75].map(|g| g * (t + 1) as f32),
+            );
+            let _scope = (device && t == 0).then(|| PhaseGuard::enter(CapturePhase::Warmup));
+            opt.step().unwrap();
+        }
+        p.variable.data().to_f32_vec().unwrap()
+    }
+
+    #[test]
+    fn a_device_rate_computes_the_same_update_and_follows_set_lr() {
+        type Make = Box<dyn Fn(&[crate::nn::Parameter]) -> Box<dyn Optimizer>>;
+        let cases: Vec<(&str, Make)> = vec![
+            ("SGD", Box::new(|p| Box::new(SGD::new(p, 0.1, 0.0)))),
+            (
+                "SGD momentum",
+                Box::new(|p| Box::new(SGD::new(p, 0.1, 0.9))),
+            ),
+            (
+                "SGD decay",
+                Box::new(|p| Box::new(SGD::new(p, 0.1, 0.0).weight_decay(0.1))),
+            ),
+            (
+                "SGD momentum decay",
+                Box::new(|p| Box::new(SGD::new(p, 0.1, 0.9).weight_decay(0.1))),
+            ),
+            ("RMSprop", Box::new(|p| Box::new(RMSprop::new(p, 0.1)))),
+            (
+                "RMSprop momentum",
+                Box::new(|p| Box::new(RMSprop::builder(p, 0.1).momentum(0.9).build())),
+            ),
+            ("Adagrad", Box::new(|p| Box::new(Adagrad::new(p, 0.1)))),
+        ];
+        for (name, make) in &cases {
+            let plain = five_steps(make.as_ref(), false);
+            let device = five_steps(make.as_ref(), true);
+            let worst = plain
+                .iter()
+                .zip(&device)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "{name}: device rate differs by {worst}");
         }
     }
 

@@ -33,9 +33,22 @@ pub struct SGD {
     weight_decay: f64,
     velocity: Vec<Option<crate::tensor::Tensor>>,
     groups: Vec<GroupMeta>,
+    device_lr: super::DeviceLr,
 }
 
 impl SGD {
+    /// Keep the learning rate on the device, so a step can be captured in
+    /// a CUDA graph and a later `set_lr` reaches the replays (default: off).
+    ///
+    /// A step taken inside [`gpu_graph_capture`](crate::nn::gpu_graph_capture)
+    /// turns this on by itself during the warmup runs. Set it by hand when
+    /// capturing through [`GpuGraph`](crate::nn::GpuGraph) directly, and
+    /// step once before the capture.
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.device_lr.on = capturable;
+        self
+    }
+
     /// Create a new SGD optimizer. Set `momentum` to 0.0 for vanilla SGD.
     pub fn new(params: &[Parameter], lr: f64, momentum: f64) -> Self {
         let variables: Vec<Variable> = params.iter().map(|p| p.variable.clone()).collect();
@@ -47,6 +60,7 @@ impl SGD {
             weight_decay: 0.0,
             velocity,
             groups: vec![],
+            device_lr: Default::default(),
         }
     }
 
@@ -117,6 +131,7 @@ impl SGDBuilder {
             weight_decay: self.weight_decay,
             velocity,
             groups,
+            device_lr: Default::default(),
         }
     }
 }
@@ -135,11 +150,19 @@ impl Optimizer for SGD {
 
         no_grad(|| {
             let (momentum, wd) = (self.momentum, self.weight_decay);
-            for (range, lr) in super::lr_spans(&self.groups, self.params.len(), self.lr) {
+            let spans = super::lr_spans(&self.groups, self.params.len(), self.lr);
+            for (k, (range, lr)) in spans.into_iter().enumerate() {
                 let (idx, data, grads) = super::with_grads(&self.params, range)?;
                 if idx.is_empty() {
                     continue;
                 }
+                // In a capture scope the rate is a device scalar, so a
+                // replay reads its current value.
+                let lr_t = self.device_lr.for_step("SGD", k, &data[0], lr)?;
+                let minus_lr = match &lr_t {
+                    Some(t) => Some(vec![t.neg()?; data.len()]),
+                    None => None,
+                };
 
                 if momentum > 0.0 {
                     let v = super::state_list(&mut self.velocity, &idx, &grads)?;
@@ -148,13 +171,27 @@ impl Optimizer for SGD {
                     if wd > 0.0 {
                         Tensor::foreach_add_list_(&v, &data, wd)?;
                     }
-                    Tensor::foreach_add_list_(&data, &v, -lr)?;
+                    match &minus_lr {
+                        Some(m) => Tensor::foreach_addcmul_(&data, &v, m, 1.0)?,
+                        None => Tensor::foreach_add_list_(&data, &v, -lr)?,
+                    }
                 } else {
                     // p -= lr * (g + wd * p), as p * (1 - lr * wd) - lr * g.
-                    if wd > 0.0 {
-                        Tensor::foreach_mul_scalar_(&data, 1.0 - lr * wd)?;
+                    match (&lr_t, &minus_lr) {
+                        (Some(t), Some(m)) => {
+                            if wd > 0.0 {
+                                let shrink = t.mul_scalar(-wd)?.add_scalar(1.0)?;
+                                Tensor::foreach_mul_list_(&data, &vec![shrink; data.len()])?;
+                            }
+                            Tensor::foreach_addcmul_(&data, &grads, m, 1.0)?;
+                        }
+                        _ => {
+                            if wd > 0.0 {
+                                Tensor::foreach_mul_scalar_(&data, 1.0 - lr * wd)?;
+                            }
+                            Tensor::foreach_add_list_(&data, &grads, -lr)?;
+                        }
                     }
-                    Tensor::foreach_add_list_(&data, &grads, -lr)?;
                 }
             }
             Ok(())
@@ -165,9 +202,7 @@ impl Optimizer for SGD {
         // Momentum velocity buffers back to fresh (lazily re-allocated on the
         // next step, as at construction). Length preserved so the per-param
         // indexing stays valid.
-        for slot in &mut self.velocity {
-            *slot = None;
-        }
+        super::clear_state(&mut self.velocity, self.device_lr.on());
     }
 
     fn zero_grad(&self) {
@@ -181,11 +216,13 @@ impl Optimizer for SGD {
         for g in &mut self.groups {
             g.lr = lr;
         }
+        self.device_lr.write_all(lr);
     }
 
     fn set_group_lr(&mut self, group: usize, lr: f64) {
         if let Some(g) = self.groups.get_mut(group) {
             g.lr = lr;
+            self.device_lr.write(group, lr);
         }
     }
 
@@ -224,10 +261,15 @@ impl Stateful for SGD {
         self.weight_decay = read_f64_le(r)?;
         for (i, param) in self.params.iter().enumerate() {
             let dev = param.data().device();
-            self.velocity[i] = read_tensor_state(r, dev)?;
+            let loaded = read_tensor_state(r, dev)?;
+            super::load_slot(&mut self.velocity[i], loaded, self.device_lr.on())?;
         }
         // Groups
         self.groups = super::read_groups(r, self.params.len(), "SGD")?;
+        let spans = super::lr_spans(&self.groups, self.params.len(), self.lr);
+        for (k, (_, lr)) in spans.into_iter().enumerate() {
+            self.device_lr.write(k, lr);
+        }
         Ok(())
     }
 }
