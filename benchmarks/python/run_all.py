@@ -8,6 +8,7 @@ from harness import get_device, print_result, print_summary
 
 from tier1 import mlp, convnet, gru_seq, transformer, lstm_seq, conv_autoencoder, resnet20
 from optim import step as optim_step
+from pipeline import cifar
 from tier2 import residual_tower, gated_routing, iterative_refine, feedback_loop_fixed
 
 
@@ -56,6 +57,15 @@ def main():
     if device.type == "cuda":
         for name, module in GRAPH.items():
             runners[name] = lambda device, module=module: module.run(device, captured=True)
+        # CIFAR-10 through ResNet-20 with the data pipeline in the step.
+        runners["cifar_static"] = cifar.run_static
+        runners["cifar_resident"] = cifar.run_resident
+        runners["cifar_streaming"] = cifar.run_streaming
+        runners["cifar_light_static"] = lambda device: cifar.run_static(device, light_model=True)
+        runners["cifar_light_resident"] = lambda device: cifar.run_resident(device, light_model=True)
+        runners["cifar_light_streaming"] = lambda device: cifar.run_streaming(device, light_model=True)
+        runners["loader_resident"] = lambda device: cifar.run_resident(device, train=False)
+        runners["loader_streaming"] = lambda device: cifar.run_streaming(device, train=False)
     for name in OPTIM:
         runners[name] = lambda device, name=name: optim_step.run(name, device)
 
@@ -67,7 +77,8 @@ def main():
         elif not run_all:
             if tier1_only and name not in TIER1:
                 continue
-            if tier2_only and (name in TIER1 or name in OPTIM or name in GRAPH):
+            if tier2_only and (name in TIER1 or name in OPTIM or name in GRAPH
+                               or name.startswith(("cifar_", "loader_"))):
                 continue
             if optim_only and name not in OPTIM:
                 continue

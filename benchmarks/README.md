@@ -208,6 +208,40 @@ its faster kernel per row: the default on the two small models and
 `fused=True` on `mlp`, where the default is nearly 50% slower. The rows
 need a GPU and are skipped on CPU.
 
+### Data pipeline
+
+Every row above trains on batches generated once and left on the device,
+so none of them measures loading, augmentation or transfer. These rows
+do: full epochs of CIFAR-10 at batch 128, with a random crop (4 pixels
+of padding) and a random mirror drawn per sample. They need a GPU and
+the CIFAR-10 binary files, read from `$FLODL_BENCH_CIFAR` or
+`ddp-bench/data/cifar10` (any `fdl ddp-bench --model resnet` run stages
+them).
+
+| Row | flodl | PyTorch |
+|-----|-------|---------|
+| `cifar_static`, `cifar_light_static` | The same augmented batches every epoch, already on the device: no data work | The same |
+| `cifar_resident`, `cifar_light_resident` | The default `DataLoader`, which keeps a dataset that fits in VRAM there and augments on the device | The dataset as one tensor on the GPU, a random permutation, the same augmentation written as tensor code |
+| `cifar_streaming`, `cifar_light_streaming` | The same loader with `.streaming()`: a background thread gathers each batch on the host and uploads it through pinned memory | A `Dataset` going through PIL and torchvision transforms, a `DataLoader` with pinned memory and a non-blocking transfer; run with 0 (its default), 4, 8 and 16 workers, the fastest reported |
+| `loader_resident`, `loader_streaming` | The two loaders with no model behind them | The same |
+
+The `cifar_*` rows train ResNet-20, which takes about 7 ms of GPU time
+per step: both pipelines deliver a batch faster than that, so the model
+is the limit and the rows show parity. The `cifar_light_*` rows train
+two strided convolutions and a linear layer, which the GPU finishes in
+well under a millisecond: there the pipeline sets the step time. The
+`loader_*` rows give the rate each loader can sustain alone, which is
+what a model would have to exceed before its loader held it back.
+
+Read the streaming rows for what they are. The two sides follow their
+own documented path, and those paths do different work: flodl gathers
+tensors parsed once and augments on the GPU, which the model then
+shares; PyTorch's workers convert each image to PIL and augment on the
+CPU. CIFAR needs no image decoding, so nothing here says how either
+side fares on JPEG data. And flodl's streaming loader spends free VRAM
+on prefetched batches: several hundred megabytes more than PyTorch on
+these rows.
+
 ## Project structure
 
 ```
