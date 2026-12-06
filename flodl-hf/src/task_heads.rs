@@ -33,7 +33,6 @@ pub struct Answer {
 }
 
 /// One labelled token inside a `*ForTokenClassification` prediction.
-#[cfg(feature = "tokenizer")]
 #[derive(Debug, Clone)]
 pub struct TokenPrediction {
     /// The subword string the tokenizer produced for this position.
@@ -87,6 +86,7 @@ pub(crate) fn require_tokenizer<'a>(
 /// `Ordering::Equal` so they do not poison the search; the caller must
 /// already have validated that the slice is non-empty (all current
 /// users enforce `num_labels > 0` up front via [`check_num_labels`]).
+#[cfg(feature = "tokenizer")]
 pub(crate) fn argmax_f32(slice: &[f32]) -> (usize, f32) {
     let (idx, &val) = slice
         .iter()
@@ -213,6 +213,7 @@ pub fn question_answering_loss(
 
 /// Apply softmax to a `[batch, num_labels]` logits tensor and return a
 /// sorted `(label, score)` list per batch entry, descending by score.
+#[cfg(feature = "tokenizer")]
 pub(crate) fn logits_to_sorted_labels(
     logits: &Variable,
     id2label: &[String],

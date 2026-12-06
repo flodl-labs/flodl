@@ -136,6 +136,7 @@ pub(crate) enum HeadKind {
 /// This impl pins the variant correspondence in the type system: if
 /// either enum gains a variant the other lacks, the exhaustive match
 /// below stops compiling and the drift surfaces immediately.
+#[cfg(feature = "hub")]
 impl From<crate::hub::HubExportHead> for HeadKind {
     fn from(h: crate::hub::HubExportHead) -> Self {
         use crate::hub::HubExportHead as H;
@@ -469,6 +470,7 @@ mod tests {
         assert_eq!(g_a.structural_hash(), g_b.structural_hash());
     }
 
+    #[cfg(feature = "hub")]
     #[test]
     fn hub_export_head_to_head_kind_round_trip() {
         use crate::hub::HubExportHead;

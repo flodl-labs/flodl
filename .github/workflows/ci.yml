@@ -197,6 +197,23 @@ jobs:
           LIBRARY_PATH: ${{ github.workspace }}/libtorch/lib
         run: cargo clippy --all-targets -- -D warnings
 
+      # The step above only ever builds flodl-hf with its default features,
+      # so the reduced profiles its README recommends compiled nowhere.
+      # The library and its unit tests only: the integration tests and
+      # examples need the Hub and are built by the step above.
+      - name: Clippy, flodl-hf reduced feature profiles
+        env:
+          LIBTORCH_PATH: ${{ github.workspace }}/libtorch
+          LD_LIBRARY_PATH: ${{ github.workspace }}/libtorch/lib
+          LIBRARY_PATH: ${{ github.workspace }}/libtorch/lib
+        run: |
+          for features in "" "hub" "tokenizer"; do
+            echo "::group::flodl-hf --no-default-features --features '$features'"
+            cargo clippy -p flodl-hf --lib --no-default-features --features "$features" -- -D warnings
+            cargo clippy -p flodl-hf --lib --profile test --no-default-features --features "$features" -- -D warnings
+            echo "::endgroup::"
+          done
+
       - name: Build
         env:
           LIBTORCH_PATH: ${{ github.workspace }}/libtorch
