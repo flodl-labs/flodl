@@ -32,7 +32,7 @@ use flodl::nn::{
     AdamW, Buffer, CosineScheduler, Embedding, Linear, Module, MultiheadAttention,
     Parameter, RMSNorm, RotaryEmbedding, SwiGLU, WarmupScheduler,
 };
-use flodl::tensor::{DType, Device, Result, Tensor, TensorOptions};
+use flodl::tensor::{Device, Result};
 use flodl::FlowBuilder;
 
 use super::olmo::{
@@ -94,7 +94,6 @@ pub fn def() -> ModelDef {
 /// really inputs, they are a shape the wrapper can supply.
 struct CausalSelfAttention {
     attn: MultiheadAttention,
-    device: Device,
 }
 
 impl CausalSelfAttention {
@@ -102,30 +101,15 @@ impl CausalSelfAttention {
         Ok(Self {
             attn: MultiheadAttention::on_device(D_MODEL, N_HEADS, device)?
                 .rotary(rope.clone())?,
-            device,
         })
     }
-}
-
-/// Upper triangle above the diagonal = positions a token may not attend to.
-///
-/// Built per call rather than cached in a field, deliberately. A stored mask
-/// is a tensor the module owns but `Module::move_to_device` (which walks
-/// parameters and buffers) would not follow, and registering it as a *buffer*
-/// to fix that would enrol a 256x256 constant in DDP averaging every round —
-/// pure wire traffic for a value every rank can compute. Two tiny kernels next
-/// to twelve blocks of attention is not worth either hazard.
-fn causal_mask(seq_len: i64, device: Device) -> Result<Tensor> {
-    let opts = TensorOptions { dtype: DType::Float32, device };
-    Tensor::ones(&[seq_len, seq_len], opts)?.triu(1)
 }
 
 impl Module for CausalSelfAttention {
     fn name(&self) -> &str { "causal_self_attn" }
 
     fn forward(&self, input: &Variable) -> Result<Variable> {
-        let mask = causal_mask(input.shape()[1], self.device)?;
-        self.attn.forward_ext(input, input, input, Some(&mask))
+        super::causal_self_attention(&self.attn, input)
     }
 
     // Delegated rather than left to the `sub_modules` default: the attention

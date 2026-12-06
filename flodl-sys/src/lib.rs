@@ -173,6 +173,16 @@ unsafe extern "C" {
         result: *mut FlodlTensor,
     ) -> *mut c_char;
 
+    // --- RMS normalization ---
+
+    pub fn flodl_rms_norm(
+        input: FlodlTensor,
+        normalized_size: i64,
+        weight: FlodlTensor,
+        eps: f64,
+        result: *mut FlodlTensor,
+    ) -> *mut c_char;
+
     // --- Layer normalization ---
 
     pub fn flodl_native_layer_norm(
@@ -696,6 +706,9 @@ unsafe extern "C" {
         scale: f64,
         result: *mut FlodlTensor,
     ) -> *mut c_char;
+
+    pub fn flodl_attention_keep_mask(blocked: FlodlTensor, result: *mut FlodlTensor)
+    -> *mut c_char;
 
     // --- Device ---
 

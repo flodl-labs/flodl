@@ -140,11 +140,40 @@ impl MultiheadAttention {
         value: &Variable,
         mask: Option<&Tensor>,
     ) -> Result<Variable> {
+        self.attend(query, key, value, mask, false)
+    }
+
+    /// Causal attention: position `i` attends to positions `0..=i` only
+    /// (PyTorch's `is_causal=True`).
+    ///
+    /// The fastest causal path: the attention kernel builds the pattern
+    /// itself. Its backward is not bit-reproducible on a GPU (gradients can
+    /// differ in the last bit between identical calls, as with PyTorch's
+    /// `is_causal`), so two runs from one seed drift apart. Where a seeded
+    /// run must repeat exactly, pass a triangular mask to
+    /// [`forward_ext`](Self::forward_ext) instead.
+    pub fn forward_causal(
+        &self,
+        query: &Variable,
+        key: &Variable,
+        value: &Variable,
+    ) -> Result<Variable> {
+        self.attend(query, key, value, None, true)
+    }
+
+    fn attend(
+        &self,
+        query: &Variable,
+        key: &Variable,
+        value: &Variable,
+        mask: Option<&Tensor>,
+        causal: bool,
+    ) -> Result<Variable> {
         let q_shape = query.shape();
         let k_shape = key.shape();
         if q_shape.len() < 3 || k_shape.len() < 3 {
             return Err(crate::tensor::TensorError::new(&format!(
-                "MultiheadAttention::forward_ext expects 3-D [batch, seq, embed] \
+                "MultiheadAttention expects 3-D [batch, seq, embed] \
                  query/key, got query {q_shape:?}, key {k_shape:?}"
             )));
         }
@@ -185,22 +214,12 @@ impl MultiheadAttention {
         // them. The math fallback matches the old chain.
         //
         // Mask conversion: this module's contract is true/non-zero = MASKED,
-        // which is the INVERSE of SDPA's boolean convention (true =
-        // participate). Rather than invert (and depend on the caller's mask
-        // dtype), the mask becomes an ADDITIVE float mask — 0 where
-        // attended, -inf where masked — the exact math `masked_fill` +
-        // softmax applied, and only [seq_q, seq_k]-sized.
-        let add_mask = match mask {
-            Some(m) => Some(
-                Tensor::zeros(
-                    &m.shape(),
-                    crate::tensor::TensorOptions {
-                        dtype: crate::tensor::DType::Float32,
-                        device: m.device(),
-                    },
-                )?
-                .masked_fill(m, f64::NEG_INFINITY)?,
-            ),
+        // the INVERSE of SDPA's boolean convention (true = participate), so
+        // the mask is inverted into that boolean form. A boolean mask costs
+        // the kernel less than an additive float one, and unlike the causal
+        // flag its backward repeats bit for bit.
+        let keep_mask = match mask {
+            Some(m) => Some(m.attention_keep_mask()?),
             None => None,
         };
         // [batch, heads, seq_q, head_dim]
@@ -208,9 +227,9 @@ impl MultiheadAttention {
             &q,
             &k,
             &v,
-            add_mask.as_ref(),
+            keep_mask.as_ref(),
             /*dropout_p=*/ 0.0,
-            /*is_causal=*/ false,
+            causal,
             Some(self.scale),
         )?;
 
@@ -378,17 +397,12 @@ mod tests {
             }
             let reference = scores.softmax(-1).unwrap().matmul(&v).unwrap();
 
-            let add_mask = m.map(|m| {
-                Tensor::zeros(&m.shape(), opts)
-                    .unwrap()
-                    .masked_fill(m, f64::NEG_INFINITY)
-                    .unwrap()
-            });
+            let keep_mask = m.map(|m| m.attention_keep_mask().unwrap());
             let fused = Tensor::scaled_dot_product_attention(
                 &q,
                 &k,
                 &v,
-                add_mask.as_ref(),
+                keep_mask.as_ref(),
                 0.0,
                 false,
                 Some(scale),

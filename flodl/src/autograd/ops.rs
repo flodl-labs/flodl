@@ -624,6 +624,22 @@ pub fn lstm_cell(
     Ok((Variable::wrap(h), Variable::wrap(c)))
 }
 
+/// RMS normalization with autograd support (`F.rms_norm`): `input *
+/// rsqrt(mean(input^2) + eps) * weight` over the last `normalized_size`
+/// elements.
+pub fn rms_norm(
+    input: &Variable,
+    weight: Option<&Variable>,
+    normalized_size: i64,
+    eps: f64,
+) -> Result<Variable> {
+    let weight = weight.map(|w| w.data());
+    let out = input
+        .data()
+        .rms_norm(normalized_size, weight.as_ref(), eps)?;
+    Ok(Variable::wrap(out))
+}
+
 /// Layer normalization with autograd support.
 /// Normalizes over the last `normalized_size` elements using `weight` (gamma) and `bias` (beta).
 pub fn layer_norm(

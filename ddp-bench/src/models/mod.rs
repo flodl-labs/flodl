@@ -36,6 +36,29 @@ pub enum DataSource {
     Disk,
 }
 
+/// `--causal-flag`: the language models hand causality to the attention
+/// kernel instead of passing a mask. Process-wide, set once from the
+/// command line before any model is built; rank children re-enter the
+/// binary with the same arguments.
+pub static CAUSAL_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Causal self-attention for the language models: a triangular mask by
+/// default, whose backward repeats bit for bit, or the kernel's own causal
+/// pattern under `--causal-flag`.
+pub fn causal_self_attention(
+    attn: &flodl::MultiheadAttention,
+    x: &flodl::Variable,
+) -> flodl::Result<flodl::Variable> {
+    if CAUSAL_FLAG.load(std::sync::atomic::Ordering::Relaxed) {
+        return attn.forward_causal(x, x, x);
+    }
+    let seq = x.shape()[1];
+    let opts = flodl::TensorOptions { dtype: flodl::DType::Float32, device: x.device() };
+    // Upper triangle above the diagonal = positions a token may not attend to.
+    let blocked = flodl::Tensor::ones(&[seq, seq], opts)?.triu(1)?;
+    attn.forward_ext(x, x, x, Some(&blocked))
+}
+
 /// Which held-out text the token models (`olmo`, `olmo-graph`) score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OlmoEval {

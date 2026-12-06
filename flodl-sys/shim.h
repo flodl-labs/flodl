@@ -89,6 +89,13 @@ char* flodl_hardswish(FlodlTensor t, FlodlTensor* result);
 char* flodl_hardsigmoid(FlodlTensor t, FlodlTensor* result);
 char* flodl_prelu(FlodlTensor t, FlodlTensor weight, FlodlTensor* result);
 
+// --- RMS normalization ---
+
+// input * rsqrt(mean(input^2 over the last normalized_size elements) + eps),
+// times weight when it is not null.
+char* flodl_rms_norm(FlodlTensor input, int64_t normalized_size, FlodlTensor weight,
+                     double eps, FlodlTensor* result);
+
 // --- Layer normalization ---
 
 char* flodl_native_layer_norm(FlodlTensor input, FlodlTensor weight, FlodlTensor bias,
@@ -453,6 +460,10 @@ char* flodl_scaled_dot_product_attention(
     FlodlTensor attn_mask,
     double dropout_p, int is_causal, double scale,
     FlodlTensor* result);
+
+// Boolean mask for the call above from a "blocked" mask: true where
+// `blocked` is zero.
+char* flodl_attention_keep_mask(FlodlTensor blocked, FlodlTensor* result);
 
 // --- Fused ops ---
 

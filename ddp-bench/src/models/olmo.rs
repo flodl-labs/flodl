@@ -28,7 +28,7 @@ use flodl::nn::{
     AdamW, CosineScheduler, Embedding, Linear, Module, MultiheadAttention,
     Parameter, RMSNorm, RotaryEmbedding, SwiGLU, WarmupScheduler,
 };
-use flodl::tensor::{DType, Device, Result, Tensor, TensorOptions};
+use flodl::tensor::{DType, Device, Result, Tensor};
 
 use super::{DatasetConfig, ModelDef, OlmoEval};
 use crate::config::ModelDefaults;
@@ -238,10 +238,10 @@ impl OlmoBlock {
         })
     }
 
-    fn forward(&self, x: &Variable, causal_mask: &Tensor) -> Result<Variable> {
+    fn forward(&self, x: &Variable) -> Result<Variable> {
         // Pre-norm attention + residual.
         let normed = self.attn_norm.forward(x)?;
-        let attn_out = self.attn.forward_ext(&normed, &normed, &normed, Some(causal_mask))?;
+        let attn_out = super::causal_self_attention(&self.attn, &normed)?;
         let x = x.add(&attn_out)?;
 
         // Pre-norm SwiGLU FFN + residual. OLMo's SwiGLU:
@@ -280,7 +280,6 @@ struct Olmo {
     blocks: Vec<OlmoBlock>,
     final_norm: RMSNorm,
     head: Linear,
-    device: Device,
 }
 
 impl Olmo {
@@ -301,7 +300,6 @@ impl Olmo {
             blocks,
             final_norm: RMSNorm::on_device(D_MODEL, device)?.eps(LN_EPS),
             head: Linear::no_bias_on_device(D_MODEL, EMBEDDING_SIZE, device)?,
-            device,
         })
     }
 }
@@ -310,17 +308,11 @@ impl Module for Olmo {
     fn name(&self) -> &str { "olmo" }
 
     fn forward(&self, input: &Variable) -> Result<Variable> {
-        let seq_len = input.shape()[1];
-
         // Token embeddings only — positions come from RoPE inside attention.
         let mut x = self.emb.forward(input)?;
 
-        // Causal mask: upper triangle = true (positions to mask).
-        let opts = TensorOptions { dtype: DType::Float32, device: self.device };
-        let mask = Tensor::ones(&[seq_len, seq_len], opts)?.triu(1)?;
-
         for block in &self.blocks {
-            x = block.forward(&x, &mask)?;
+            x = block.forward(&x)?;
         }
 
         let x = self.final_norm.forward(&x)?;

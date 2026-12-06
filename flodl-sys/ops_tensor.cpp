@@ -575,6 +575,23 @@ extern "C" char* flodl_prelu(FlodlTensor t, FlodlTensor weight,
     }
 }
 
+// --- RMS normalization ---
+
+extern "C" char* flodl_rms_norm(FlodlTensor input, int64_t normalized_size,
+                                FlodlTensor weight, double eps, FlodlTensor* result) {
+    try {
+        *result = wrap(at::rms_norm(
+            unwrap(input), {normalized_size},
+            weight ? c10::optional<torch::Tensor>(unwrap(weight)) : c10::nullopt,
+            eps));
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 // --- Layer normalization ---
 
 extern "C" char* flodl_native_layer_norm(FlodlTensor input, FlodlTensor weight,

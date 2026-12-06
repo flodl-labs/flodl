@@ -252,6 +252,15 @@ struct Cli {
     #[option]
     gamma: Option<f64>,
 
+    /// Let the attention kernel build the causal pattern itself in the
+    /// language models (`olmo`, `olmo-graph`, `gpt-nano`), as PyTorch's
+    /// `is_causal=True` does. A few percent faster per step, but its
+    /// backward is not bit-reproducible on a GPU, so two runs from one
+    /// seed drift apart. Off by default: those models pass a triangular
+    /// mask, which repeats exactly.
+    #[option]
+    causal_flag: bool,
+
     /// Ship the CPU-averaging plane's model traffic as bfloat16: halves
     /// pinned snapshots, relay fold traffic, and wire payloads (averaging
     /// still accumulates in f32; checkpoints and the final weights stay
@@ -843,6 +852,7 @@ fn run() -> flodl::tensor::Result<()> {
         None => flodl::distributed::cluster_data_path()?
             .unwrap_or_else(|| std::path::PathBuf::from("data")),
     };
+    models::CAUSAL_FLAG.store(cli.causal_flag, std::sync::atomic::Ordering::Relaxed);
     let monitor_port = cli.monitor;
     let seed = cli.seed;
     // Same gate as --train-tokens: a metric choice a model cannot honor must

@@ -12,7 +12,7 @@ use flodl::nn::{
     Adam, CosineScheduler, Dropout, Embedding, LayerNorm, Linear, Module,
     MultiheadAttention, Parameter, WarmupScheduler,
 };
-use flodl::tensor::{DType, Device, Result, Tensor, TensorOptions};
+use flodl::tensor::{DType, Device, Result, Tensor};
 
 use super::{DatasetConfig, ModelDef};
 use crate::config::ModelDefaults;
@@ -122,10 +122,10 @@ impl TransformerBlock {
         })
     }
 
-    fn forward(&self, x: &Variable, causal_mask: &Tensor) -> Result<Variable> {
+    fn forward(&self, x: &Variable) -> Result<Variable> {
         // Pre-norm attention + residual
         let normed = self.ln1.forward(x)?;
-        let attn_out = self.attn.forward_ext(&normed, &normed, &normed, Some(causal_mask))?;
+        let attn_out = super::causal_self_attention(&self.attn, &normed)?;
         let attn_out = self.dropout.forward(&attn_out)?;
         let x = x.add(&attn_out)?;
 
@@ -205,13 +205,9 @@ impl Module for GptNano {
         let mut x = tok.add(&pos)?;
         x = self.dropout.forward(&x)?;
 
-        // Causal mask: upper triangle = true (positions to mask)
-        let opts = TensorOptions { dtype: DType::Float32, device: self.device };
-        let mask = Tensor::ones(&[seq_len, seq_len], opts)?.triu(1)?;
-
         // Transformer blocks
         for block in &self.blocks {
-            x = block.forward(&x, &mask)?;
+            x = block.forward(&x)?;
         }
 
         // Final layer norm + projection to vocab

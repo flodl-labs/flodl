@@ -22,7 +22,7 @@ pub use ops::{
     adaptive_avg_pool2d, adaptive_max_pool2d, avg_pool1d, avg_pool2d, bilinear, col2im,
     conv_transpose1d, conv_transpose2d, conv_transpose3d, conv1d, conv2d, conv3d, embedding,
     embedding_bag, grid_sample, group_norm, gru_cell, im2col, instance_norm, layer_norm, linear,
-    lstm_cell, max_pool1d, max_pool2d, pixel_shuffle, pixel_unshuffle,
+    lstm_cell, max_pool1d, max_pool2d, pixel_shuffle, pixel_unshuffle, rms_norm,
     scaled_dot_product_attention,
 };
 pub use variable::Variable;
