@@ -22,6 +22,7 @@
 
 mod harness;
 mod optim;
+mod pipeline;
 mod tier1;
 mod tier2;
 
@@ -108,6 +109,15 @@ fn main() {
         benchmarks.push(("mlp_graph", Box::new(tier1::mlp::run_graph)));
         benchmarks.push(("gated_routing_graph", Box::new(tier2::gated_routing::run_graph)));
         benchmarks.push(("feedback_fixed_graph", Box::new(tier2::feedback_loop_fixed::run_graph)));
+        // CIFAR-10 through ResNet-20 with the data pipeline in the step.
+        benchmarks.push(("cifar_static", Box::new(pipeline::run_static)));
+        benchmarks.push(("cifar_resident", Box::new(pipeline::run_resident)));
+        benchmarks.push(("cifar_streaming", Box::new(pipeline::run_streaming)));
+        benchmarks.push(("cifar_light_static", Box::new(pipeline::run_light_static)));
+        benchmarks.push(("cifar_light_resident", Box::new(pipeline::run_light_resident)));
+        benchmarks.push(("cifar_light_streaming", Box::new(pipeline::run_light_streaming)));
+        benchmarks.push(("loader_resident", Box::new(pipeline::run_resident_alone)));
+        benchmarks.push(("loader_streaming", Box::new(pipeline::run_streaming_alone)));
     }
 
     // The optimizer step alone, one row per optimizer.
@@ -127,7 +137,11 @@ fn main() {
             None if run_all => true,
             None if tier1_only => tier1_names.contains(name),
             None if tier2_only => {
-                !tier1_names.contains(name) && !is_optim(name) && !name.ends_with("_graph")
+                !tier1_names.contains(name)
+                    && !is_optim(name)
+                    && !name.ends_with("_graph")
+                    && !name.starts_with("cifar_")
+                    && !name.starts_with("loader_")
             }
             None if optim_only => is_optim(name),
             _ => false,
