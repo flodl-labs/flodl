@@ -53,6 +53,29 @@ impl Drop for RnnParams {
 }
 
 impl Tensor {
+    /// Root mean square normalization over the last `normalized_size`
+    /// elements: `self * rsqrt(mean(self^2) + eps)`, times `weight` when
+    /// given (`F.rms_norm`).
+    pub fn rms_norm(
+        &self,
+        normalized_size: i64,
+        weight: Option<&Tensor>,
+        eps: f64,
+    ) -> Result<Tensor> {
+        let mut out: FlodlTensor = ptr::null_mut();
+        let err = unsafe {
+            ffi::flodl_rms_norm(
+                self.handle,
+                normalized_size,
+                weight.map_or(ptr::null_mut(), |w| w.handle),
+                eps,
+                &mut out,
+            )
+        };
+        check_err(err)?;
+        Ok(Tensor::from_raw(out))
+    }
+
     /// Native layer normalization. Returns (output, mean, rstd).
     pub fn native_layer_norm(
         &self,
@@ -728,6 +751,17 @@ impl Tensor {
             if is_causal { 1 } else { 0 },
             scale_arg,
         )
+    }
+
+    /// The boolean attention mask for a "blocked" mask: true where `self`
+    /// is zero, false where it is non-zero.
+    ///
+    /// This is the form [`scaled_dot_product_attention`](Self::scaled_dot_product_attention)
+    /// takes most cheaply for an arbitrary mask (true = participate). The
+    /// result is a boolean tensor, meant to be passed there and nowhere
+    /// else.
+    pub fn attention_keep_mask(&self) -> Result<Tensor> {
+        ffi_call!(flodl_attention_keep_mask, self.handle)
     }
 
     /// Plain embedding lookup using libtorch's native `at::embedding`.

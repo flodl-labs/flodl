@@ -384,6 +384,16 @@ let mha = MultiheadAttention::new(512, 8)?.rotary(rope)?;
 let y = mha.forward_ext(&x, &x, &x, Some(&causal_mask))?;  // decoder block, no pos_emb needed
 ```
 
+For causal self-attention there is also `forward_causal`, PyTorch's
+`is_causal=True`: the attention kernel builds the causal pattern itself.
+It is the fastest path, but its backward is not bit-reproducible on a
+GPU, so two runs from one seed drift apart. Keep the mask where a seeded
+run must repeat exactly.
+
+```rust
+let y = mha.forward_causal(&x, &x, &x)?;
+```
+
 For hand-rolled attention, `apply` rotates `[batch, heads, seq,
 head_dim]` tensors directly:
 

@@ -431,6 +431,20 @@ extern "C" char* flodl_scaled_dot_product_attention(
     }
 }
 
+// A boolean attention mask from a "blocked" one: true where `blocked` is
+// zero. scaled_dot_product_attention reads a boolean mask as true =
+// attend, and takes it at a lower cost than an additive float mask.
+extern "C" char* flodl_attention_keep_mask(FlodlTensor blocked, FlodlTensor* result) {
+    try {
+        *result = wrap(torch::eq(unwrap(blocked), 0));
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 // --- Dtype casting ---
 
 extern "C" char* flodl_to_dtype(FlodlTensor t, int dtype, FlodlTensor* result) {
