@@ -30,7 +30,9 @@
 //! the names they already know from HF Python.
 
 use flodl::nn::{Dropout, GeluApprox, Linear};
-use flodl::{DType, Device, Graph, Result, TensorError, Variable};
+#[cfg(feature = "tokenizer")]
+use flodl::{DType, Variable};
+use flodl::{Device, Graph, Result, TensorError};
 
 use crate::models::roberta::{
     RobertaClassificationHead, RobertaConfig, RobertaModel, roberta_backbone_flow,
@@ -266,10 +268,10 @@ impl XlmRobertaModel {
 
 // ── Task heads ───────────────────────────────────────────────────────────
 
+#[cfg(feature = "tokenizer")]
+use crate::task_heads::EncoderInputs;
 pub use crate::task_heads::{Answer, TokenPrediction};
-use crate::task_heads::{
-    ClassificationHead, EncoderInputs, MaskedLmHead, QaHead, TaggingHead, check_num_labels,
-};
+use crate::task_heads::{ClassificationHead, MaskedLmHead, QaHead, TaggingHead, check_num_labels};
 
 /// XLM-RoBERTa graphs take three `forward_multi` inputs — `input_ids`,
 /// `token_type_ids`, and an extended attention mask — in that order.

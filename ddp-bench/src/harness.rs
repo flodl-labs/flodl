@@ -645,6 +645,17 @@ pub fn run_combo(model_def: &ModelDef, mode: &DdpMode, config: &RunConfig) -> Re
 // Preloading
 // ---------------------------------------------------------------------------
 
+/// Device for the in-process final eval of a single-device run: the
+/// first GPU when the build and the box have one, the CPU otherwise.
+/// Called after training only, so asking libtorch is safe here.
+fn final_eval_device() -> Device {
+    if flodl::gpu_available() {
+        Device::CUDA(0)
+    } else {
+        Device::CPU
+    }
+}
+
 /// Preload entire dataset to GPU as bulk tensors.
 /// Returns one tensor per output group (e.g. [images, labels]).
 fn preload_full_dataset(
@@ -1487,7 +1498,7 @@ fn run_unified(
     } else if is_cluster_rank() {
         // No-op: the launcher owns the single canonical eval.
     } else if let Some(eval_fn) = model_def.eval_fn {
-        let device = Device::CUDA(0);
+        let device = final_eval_device();
         let model = (model_def.build)(device)?;
         let model_params = model.parameters();
         let model_bufs = model.buffers();
@@ -1749,7 +1760,7 @@ fn run_cooperative(
         && !saw_final_eval
         && let Some(eval_fn) = model_def.eval_fn
     {
-        let device = Device::CUDA(0);
+        let device = final_eval_device();
         let model = (model_def.build)(device)?;
         {
             let _no_grad = flodl::autograd::NoGradGuard::new();

@@ -572,10 +572,10 @@ impl AlbertModel {
 
 // ── Task heads ───────────────────────────────────────────────────────────
 
+#[cfg(feature = "tokenizer")]
+use crate::task_heads::EncoderInputs;
 pub use crate::task_heads::{Answer, TokenPrediction};
-use crate::task_heads::{
-    ClassificationHead, EncoderInputs, MaskedLmHead, QaHead, TaggingHead, check_num_labels,
-};
+use crate::task_heads::{ClassificationHead, MaskedLmHead, QaHead, TaggingHead, check_num_labels};
 
 /// ALBERT graphs take four `forward_multi` inputs — `input_ids`,
 /// `position_ids`, `token_type_ids`, and an extended attention mask —

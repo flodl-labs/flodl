@@ -43,10 +43,10 @@ use flodl::{
 
 use crate::models::transformer_layer::{LayerNaming, TransformerLayer, TransformerLayerConfig};
 use crate::path::{HfPath, prefix_params};
+#[cfg(feature = "tokenizer")]
+use crate::task_heads::EncoderInputs;
 pub use crate::task_heads::{Answer, TokenPrediction};
-use crate::task_heads::{
-    ClassificationHead, EncoderInputs, MaskedLmHead, QaHead, TaggingHead, check_num_labels,
-};
+use crate::task_heads::{ClassificationHead, MaskedLmHead, QaHead, TaggingHead, check_num_labels};
 
 /// DistilBERT graphs take two `forward_multi` inputs — `input_ids` and
 /// an extended attention mask — in that order. DistilBERT drops BERT's

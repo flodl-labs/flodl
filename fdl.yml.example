@@ -100,7 +100,7 @@ commands:
     run: bash ci/coverage.sh
   ci:
     description: Run the full CI CPU job locally (fmt + clippy + build + test + doc)
-    run: cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo build && cargo test -- --nocapture --skip leakcheck && cargo test leakcheck -- --test-threads=1 --nocapture && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items && test -f target/doc/flodl/index.html
+    run: cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && for f in "" hub tokenizer; do cargo clippy -p flodl-hf --lib --no-default-features --features "$f" -- -D warnings && cargo clippy -p flodl-hf --lib --profile test --no-default-features --features "$f" -- -D warnings || exit 1; done && cargo build && cargo test -- --nocapture --skip leakcheck && cargo test leakcheck -- --test-threads=1 --nocapture && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items && test -f target/doc/flodl/index.html
     docker: dev
   shell:
     description: Interactive shell in dev container

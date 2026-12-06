@@ -10,6 +10,7 @@
 //! tokenizer attach + weight load through each concrete family's
 //! loader.
 
+#[cfg(feature = "tokenizer")]
 use super::{hub_client, hub_download};
 
 use flodl::{Device, Graph, Result, TensorError};
