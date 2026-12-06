@@ -207,8 +207,7 @@ struct Cli {
     ///
     /// Honored on cpu-async only; ignored on NCCL paths (which use
     /// in-place AllReduce(Avg) and have no equivalent overwrite step).
-    /// `None` (default) preserves current behavior (full overwrite, fast
-    /// non-blocking copy_ path).
+    /// Unset, cpu-async blends at 0.5. Pass 1.0 for the full overwrite.
     #[option]
     easgd_alpha: Option<f64>,
 

@@ -31,6 +31,7 @@ pub struct Adagrad {
     /// Per-param step counts, incremented only when the param has a grad
     /// (the lr_decay schedule is per-param, PyTorch parity).
     steps: Vec<i64>,
+    device_lr: super::DeviceLr,
 }
 
 /// Builder for Adagrad optimizer.
@@ -70,11 +71,24 @@ impl AdagradBuilder {
             lr_decay: self.lr_decay,
             state_sum: vec![None; n],
             steps: vec![0; n],
+            device_lr: Default::default(),
         }
     }
 }
 
 impl Adagrad {
+    /// Keep the learning rate on the device, so a step can be captured in
+    /// a CUDA graph and a later `set_lr` reaches the replays (default: off).
+    ///
+    /// A step taken inside [`gpu_graph_capture`](crate::nn::gpu_graph_capture)
+    /// turns this on by itself during the warmup runs. Set it by hand when
+    /// capturing through [`GpuGraph`](crate::nn::GpuGraph) directly, and
+    /// step once before the capture.
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.device_lr.on = capturable;
+        self
+    }
+
     /// Create a new Adagrad optimizer with default parameters:
     /// eps=1e-10, weight_decay=0, lr_decay=0.
     pub fn new(params: &[Parameter], lr: f64) -> Self {
@@ -87,6 +101,7 @@ impl Adagrad {
             lr_decay: 0.0,
             state_sum: vec![None; n],
             steps: vec![0; n],
+            device_lr: Default::default(),
         }
     }
 
@@ -154,16 +169,19 @@ impl Optimizer for Adagrad {
             // p -= clr * g / (sqrt(state_sum) + eps)
             let denom = Tensor::foreach_sqrt(&sum)?;
             Tensor::foreach_add_scalar_(&denom, self.eps)?;
-            Tensor::foreach_addcdiv_scalars_(&data, &grads, &denom, &minus_clr)
+            // Without lr_decay the rate is one number: in a capture scope
+            // it is a device scalar, so a replay reads its current value.
+            match self.device_lr.for_step("Adagrad", 0, &data[0], self.lr)? {
+                Some(lr_t) => super::addcdiv_at_rate(&data, &grads, &denom, self.lr, Some(&lr_t)),
+                None => Tensor::foreach_addcdiv_scalars_(&data, &grads, &denom, &minus_clr),
+            }
         })
     }
 
     fn reset_state(&mut self) {
         // Accumulated squared-grad sums back to fresh, step counts to 0
         // (lr_decay schedule restarts). Length preserved for per-param indexing.
-        for slot in &mut self.state_sum {
-            *slot = None;
-        }
+        super::clear_state(&mut self.state_sum, self.device_lr.on());
         self.steps.fill(0);
     }
 
@@ -175,6 +193,7 @@ impl Optimizer for Adagrad {
 
     fn set_lr(&mut self, lr: f64) {
         self.lr = lr;
+        self.device_lr.write_all(lr);
     }
 
     fn save_state_to(&self, path: &str) -> Result<()> {
@@ -218,9 +237,11 @@ impl Stateful for Adagrad {
         self.lr_decay = read_f64_le(r)?;
         for i in 0..self.params.len() {
             let dev = self.params[i].data().device();
-            self.state_sum[i] = read_tensor_state(r, dev)?;
+            let loaded = read_tensor_state(r, dev)?;
+            super::load_slot(&mut self.state_sum[i], loaded, self.device_lr.on())?;
             self.steps[i] = read_i64_le(r)?;
         }
+        self.device_lr.write_all(self.lr);
         let groups = super::read_groups(r, self.params.len(), "Adagrad")?;
         if !groups.is_empty() {
             return Err(crate::tensor::TensorError::new(

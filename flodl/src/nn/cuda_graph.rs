@@ -327,8 +327,25 @@ mod tests {
         steps: usize,
         halve_at: usize,
     ) -> Vec<f32> {
+        use crate::nn::Adam;
+        optimizer_run(
+            &|params| Box::new(Adam::new(params, 0.05).kernel(kernel)),
+            replayed,
+            steps,
+            halve_at,
+        )
+    }
+
+    /// Train a small model for `steps` steps, the rate halved before step
+    /// `halve_at`, eagerly or by replaying one captured step.
+    fn optimizer_run(
+        make: &dyn Fn(&[crate::nn::Parameter]) -> Box<dyn crate::nn::Optimizer>,
+        replayed: bool,
+        steps: usize,
+        halve_at: usize,
+    ) -> Vec<f32> {
         use crate::autograd::Variable;
-        use crate::nn::{Adam, Linear, Module, Optimizer, mse_loss};
+        use crate::nn::{Linear, Module, Optimizer, mse_loss};
 
         let dev = test_device();
         let model = Linear::on_device(4, 2, dev).unwrap();
@@ -347,13 +364,13 @@ mod tests {
                 .copy_(&t, false)
                 .unwrap();
         }
-        let mut optimizer = Adam::new(&params, 0.05).kernel(kernel);
+        let mut optimizer = make(&params);
         let x: Vec<f32> = (0..32).map(|i| (i % 5) as f32 * 0.25 - 0.5).collect();
         let y: Vec<f32> = (0..16).map(|i| (i % 3) as f32 * 0.5 - 0.5).collect();
         let input = Tensor::from_f32(&x, &[8, 4], dev).unwrap();
         let target = Tensor::from_f32(&y, &[8, 2], dev).unwrap();
 
-        let one_step = |optimizer: &mut Adam| -> Result<()> {
+        let one_step = |optimizer: &mut dyn Optimizer| -> Result<()> {
             let inp = Variable::new(input.clone(), false);
             let tgt = Variable::new(target.clone(), false);
             optimizer.zero_grad();
@@ -366,7 +383,7 @@ mod tests {
         if replayed {
             // The warmup runs are real steps. The capture records one
             // step without executing it.
-            let graph = gpu_graph_capture(WARMUP, None, || one_step(&mut optimizer)).unwrap();
+            let graph = gpu_graph_capture(WARMUP, None, || one_step(optimizer.as_mut())).unwrap();
             for t in WARMUP..steps {
                 if t == halve_at {
                     optimizer.set_lr(0.025);
@@ -378,7 +395,7 @@ mod tests {
                 if t == halve_at {
                     optimizer.set_lr(0.025);
                 }
-                one_step(&mut optimizer).unwrap();
+                one_step(optimizer.as_mut()).unwrap();
             }
         }
         crate::tensor::gpu_synchronize(crate::tensor::current_gpu_device());
@@ -411,6 +428,57 @@ mod tests {
             );
             // And the steps did something.
             assert_ne!(eager, start);
+        }
+    }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn a_replayed_step_follows_a_rate_change_on_every_capturable_optimizer() {
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::nn::{Adagrad, Optimizer, Parameter, RMSprop, SGD};
+        type Make = Box<dyn Fn(&[Parameter]) -> Box<dyn Optimizer>>;
+        let cases: Vec<(&str, Make)> = vec![
+            ("SGD", Box::new(|p| Box::new(SGD::new(p, 0.05, 0.0)))),
+            (
+                "SGD with momentum",
+                Box::new(|p| Box::new(SGD::new(p, 0.05, 0.9))),
+            ),
+            (
+                "SGD with weight decay",
+                Box::new(|p| Box::new(SGD::new(p, 0.05, 0.0).weight_decay(0.1))),
+            ),
+            ("RMSprop", Box::new(|p| Box::new(RMSprop::new(p, 0.05)))),
+            (
+                "RMSprop with momentum",
+                Box::new(|p| Box::new(RMSprop::builder(p, 0.05).momentum(0.9).build())),
+            ),
+            ("Adagrad", Box::new(|p| Box::new(Adagrad::new(p, 0.05)))),
+        ];
+        for (name, make) in &cases {
+            // The rate is halved before the 8th of 12 steps: a replay that
+            // kept the captured rate lands somewhere else.
+            let eager = optimizer_run(make.as_ref(), false, 12, 7);
+            let replayed = optimizer_run(make.as_ref(), true, 12, 7);
+            let frozen = optimizer_run(make.as_ref(), false, 12, usize::MAX);
+            let gap = |a: &[f32], b: &[f32]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max)
+            };
+            assert!(
+                gap(&eager, &replayed) < 1e-5,
+                "{name}: replayed and eager weights differ by {}",
+                gap(&eager, &replayed)
+            );
+            // And the change of rate is visible at all in this setup.
+            assert!(
+                gap(&eager, &frozen) > 1e-3,
+                "{name}: the rate change moved nothing"
+            );
         }
     }
 

@@ -47,9 +47,22 @@ pub struct RMSprop {
     /// Momentum buffer (only used when momentum > 0)
     buf: Vec<Option<crate::tensor::Tensor>>,
     groups: Vec<GroupMeta>,
+    device_lr: super::DeviceLr,
 }
 
 impl RMSprop {
+    /// Keep the learning rate on the device, so a step can be captured in
+    /// a CUDA graph and a later `set_lr` reaches the replays (default: off).
+    ///
+    /// A step taken inside [`gpu_graph_capture`](crate::nn::gpu_graph_capture)
+    /// turns this on by itself during the warmup runs. Set it by hand when
+    /// capturing through [`GpuGraph`](crate::nn::GpuGraph) directly, and
+    /// step once before the capture.
+    pub fn capturable(mut self, capturable: bool) -> Self {
+        self.device_lr.on = capturable;
+        self
+    }
+
     /// Create a new RMSprop optimizer with default parameters:
     /// alpha=0.99, eps=1e-8, weight_decay=0, momentum=0.
     pub fn new(params: &[Parameter], lr: f64) -> Self {
@@ -64,6 +77,7 @@ impl RMSprop {
             v: vec![None; n],
             buf: vec![None; n],
             groups: vec![],
+            device_lr: Default::default(),
         }
     }
 
@@ -130,6 +144,7 @@ impl RMSpropBuilder {
             v: vec![None; n],
             buf: vec![None; n],
             groups: vec![],
+            device_lr: Default::default(),
         }
     }
 }
@@ -148,11 +163,15 @@ impl Optimizer for RMSprop {
         no_grad(|| {
             let (alpha, eps, momentum, wd) =
                 (self.alpha, self.eps, self.momentum, self.weight_decay);
-            for (range, lr) in super::lr_spans(&self.groups, self.params.len(), self.lr) {
+            let spans = super::lr_spans(&self.groups, self.params.len(), self.lr);
+            for (k, (range, lr)) in spans.into_iter().enumerate() {
                 let (idx, data, grads) = super::with_grads(&self.params, range)?;
                 if idx.is_empty() {
                     continue;
                 }
+                // In a capture scope the rate is a device scalar, so a
+                // replay reads its current value.
+                let lr_t = self.device_lr.for_step("RMSprop", k, &data[0], lr)?;
                 // g += wd * p, into new tensors: the stored gradient is the
                 // caller's to read after the step.
                 let grads = if wd > 0.0 {
@@ -175,10 +194,16 @@ impl Optimizer for RMSprop {
                     let buf = super::state_list(&mut self.buf, &idx, &grads)?;
                     Tensor::foreach_mul_scalar_(&buf, momentum)?;
                     Tensor::foreach_addcdiv_(&buf, &grads, &denom, 1.0)?;
-                    Tensor::foreach_add_list_(&data, &buf, -lr)?;
+                    match &lr_t {
+                        Some(t) => {
+                            let minus_lr = vec![t.neg()?; data.len()];
+                            Tensor::foreach_addcmul_(&data, &buf, &minus_lr, 1.0)?;
+                        }
+                        None => Tensor::foreach_add_list_(&data, &buf, -lr)?,
+                    }
                 } else {
                     // p -= lr * g / denom
-                    Tensor::foreach_addcdiv_(&data, &grads, &denom, -lr)?;
+                    super::addcdiv_at_rate(&data, &grads, &denom, lr, lr_t.as_ref())?;
                 }
             }
             Ok(())
@@ -188,12 +213,8 @@ impl Optimizer for RMSprop {
     fn reset_state(&mut self) {
         // Squared-grad running average + momentum buffer back to fresh.
         // Lengths preserved for per-param indexing.
-        for slot in &mut self.v {
-            *slot = None;
-        }
-        for slot in &mut self.buf {
-            *slot = None;
-        }
+        super::clear_state(&mut self.v, self.device_lr.on());
+        super::clear_state(&mut self.buf, self.device_lr.on());
     }
 
     fn zero_grad(&self) {
@@ -207,11 +228,13 @@ impl Optimizer for RMSprop {
         for g in &mut self.groups {
             g.lr = lr;
         }
+        self.device_lr.write_all(lr);
     }
 
     fn set_group_lr(&mut self, group: usize, lr: f64) {
         if let Some(g) = self.groups.get_mut(group) {
             g.lr = lr;
+            self.device_lr.write(group, lr);
         }
     }
 
@@ -257,11 +280,16 @@ impl Stateful for RMSprop {
         self.momentum = read_f64_le(r)?;
         for i in 0..self.params.len() {
             let dev = self.params[i].data().device();
-            self.v[i] = read_tensor_state(r, dev)?;
-            self.buf[i] = read_tensor_state(r, dev)?;
+            let (v, buf) = (read_tensor_state(r, dev)?, read_tensor_state(r, dev)?);
+            super::load_slot(&mut self.v[i], v, self.device_lr.on())?;
+            super::load_slot(&mut self.buf[i], buf, self.device_lr.on())?;
         }
         // Groups
         self.groups = super::read_groups(r, self.params.len(), "RMSprop")?;
+        let spans = super::lr_spans(&self.groups, self.params.len(), self.lr);
+        for (k, (_, lr)) in spans.into_iter().enumerate() {
+            self.device_lr.write(k, lr);
+        }
         Ok(())
     }
 }
