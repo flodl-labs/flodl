@@ -62,6 +62,7 @@ pub(super) fn wire_gate(
             trace_buf: None,
             named_trace_buf: None,
             loop_ports: None,
+            loop_ctl: None,
         },
     );
 

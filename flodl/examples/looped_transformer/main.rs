@@ -21,7 +21,6 @@
 //! Options: `--passes N` (6), `--steps N` (1500), `--seed N` (0),
 //! `--inject`, `--stacked`, `--svg PATH` (needs graphviz).
 
-use std::cell::Cell;
 use std::collections::HashMap;
 
 use flodl::*;
@@ -45,6 +44,9 @@ fn block() -> Result<Graph> {
     FlowBuilder::from(Identity).also(attn).also(mlp).build()
 }
 
+/// The loop's tag: what `set_loop_iterations` addresses it by.
+const LOOP: &str = "passes";
+
 /// The looped model: embed once, run the loop body `passes` times.
 ///
 /// `blocks` is what makes it looped or stacked. One block: every pass
@@ -60,9 +62,10 @@ fn model(blocks: usize, passes: usize, inject: bool) -> Result<Graph> {
             .loop_body(body)
             .for_n(passes)
             .using(&["x0"])
+            .tag(LOOP)
             .build()
     } else {
-        embed.loop_body(body).for_n(passes).build()
+        embed.loop_body(body).for_n(passes).tag(LOOP).build()
     }
 }
 
@@ -72,8 +75,6 @@ struct Pass {
     blocks: Vec<Graph>,
     norm: LayerNorm,
     head: Linear,
-    /// Which pass of the current forward this is.
-    at: Cell<usize>,
 }
 
 impl Pass {
@@ -82,7 +83,6 @@ impl Pass {
             blocks: (0..blocks).map(|_| block()).collect::<Result<_>>()?,
             norm: LayerNorm::new(D)?,
             head: Linear::new(D, 2)?,
-            at: Cell::new(0),
         })
     }
 }
@@ -92,17 +92,16 @@ impl LoopBody for Pass {
         &self,
         x: &Variable,
         refs: &HashMap<String, Variable>,
-        emit: &mut TraceEmit<'_>,
+        it: &mut LoopStep<'_>,
     ) -> Result<Variable> {
-        let block = &self.blocks[self.at.get() % self.blocks.len()];
-        self.at.set(self.at.get() + 1);
+        let block = &self.blocks[it.index() % self.blocks.len()];
         // `refs` holds what `.using()` wired in: the embedded input, when
         // the model was built with injection.
         let h = match refs.get("x0") {
             Some(x0) => block.forward(&x.add(x0)?)?,
             None => block.forward(x)?,
         };
-        emit.publish("logits", self.head.forward(&self.norm.forward(&h)?)?);
+        it.publish("logits", self.head.forward(&self.norm.forward(&h)?)?);
         Ok(h)
     }
 }
@@ -113,10 +112,6 @@ impl Module for Pass {
     }
     fn as_loop_body(&self) -> Option<&dyn LoopBody> {
         Some(self)
-    }
-    /// The loop calls this before its first pass.
-    fn reset(&self) {
-        self.at.set(0);
     }
     fn parameters(&self) -> Vec<Parameter> {
         let mut p: Vec<Parameter> = self.blocks.iter().flat_map(|b| b.parameters()).collect();
@@ -279,18 +274,12 @@ fn main() -> Result<()> {
     println!("\n% of 2048 unseen sequences fully right, after each pass:");
     println!("  {}", percent(&exact_match(&net, &test_x, &test_y)?));
 
-    // A looped model's depth is a run-time choice: the same weights, in a
-    // loop that runs longer than the one they were trained in.
+    // A looped model's depth is a run-time choice: the same graph and
+    // weights, with the loop set to run longer than it was trained at.
     if !stacked {
         for more in [passes + 2, passes + 6] {
-            let deeper = model(1, more, inject)?;
-            for (to, from) in deeper.parameters().iter().zip(&params) {
-                to.variable
-                    .data()
-                    .detach()?
-                    .copy_(&from.variable.data(), false)?;
-            }
-            let row = exact_match(&deeper, &test_x, &test_y)?;
+            net.set_loop_iterations(LOOP, more)?;
+            let row = exact_match(&net, &test_x, &test_y)?;
             println!(
                 "same weights, {more} passes: {:5.1}% after the last",
                 row[more - 1] * 100.0

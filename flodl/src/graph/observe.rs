@@ -334,7 +334,7 @@ impl Graph {
     /// `name` may identify either:
     /// - a post-loop tag (legacy [`crate::nn::Module::trace`] path), or
     /// - an emit name published by a [`crate::nn::LoopBody`] body via
-    ///   [`crate::nn::TraceEmit::publish`].
+    ///   [`crate::nn::LoopStep::publish`].
     ///
     /// On the first call, validates that emit names don't collide with
     /// post-loop tags or with each other across loops, panicking with a clear
@@ -492,5 +492,75 @@ impl Graph {
             }
         }
         expanded
+    }
+}
+
+// ── Loop control ─────────────────────────────────────────────────────
+
+impl Graph {
+    /// The loop node tagged `tag`, or an error naming the loops this graph
+    /// has. A loop is addressed by the tag that follows it:
+    /// `.loop_body(body).for_n(6).tag("refine")`.
+    fn loop_ctl(&self, tag: &str) -> Result<&super::loop_node::LoopCtl> {
+        if let Some(&(ni, _)) = self.tag_names.get(tag)
+            && let Some(ctl) = self.nodes[ni].loop_ctl.as_ref()
+        {
+            return Ok(ctl);
+        }
+        let mut loops: Vec<&str> = self
+            .tag_names
+            .iter()
+            .filter(|&(_, &(ni, _))| self.nodes[ni].loop_ctl.is_some())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        loops.sort_unstable();
+        let what = if self.tag_names.contains_key(tag) {
+            "is not a loop"
+        } else {
+            "is not a tag of this graph"
+        };
+        Err(TensorError::new(&format!(
+            "{tag:?} {what}: tag the loop itself, as in .for_n(6).tag({tag:?}). Tagged loops here: {loops:?}"
+        )))
+    }
+
+    /// Change how many passes the loop tagged `tag` may run, from the next
+    /// forward on.
+    ///
+    /// A `for_n` loop runs exactly `n` passes; a `while`, `do_while` or
+    /// `until` loop runs at most `n`. The weights are untouched, so a loop
+    /// trained at one depth can be evaluated at another, and the depth can
+    /// be drawn per training step.
+    ///
+    /// ```ignore
+    /// let net = embed.loop_body(block).for_n(6).tag("refine").build()?;
+    /// net.set_loop_iterations("refine", 8)?;
+    /// ```
+    ///
+    /// A CUDA graph captured around this loop recorded the depth it had
+    /// then: its replay is refused once the budget differs, so capture
+    /// again after changing it.
+    pub fn set_loop_iterations(&self, tag: &str, n: usize) -> Result<()> {
+        let ctl = self.loop_ctl(tag)?;
+        if n < 1 {
+            return Err(TensorError::new(&format!(
+                "set_loop_iterations({tag:?}, 0): a loop requires at least 1 iteration"
+            )));
+        }
+        ctl.budget.set(n);
+        Ok(())
+    }
+
+    /// The iteration budget of the loop tagged `tag`: the count given when
+    /// it was built, or the last [`Self::set_loop_iterations`].
+    pub fn loop_iterations(&self, tag: &str) -> Result<usize> {
+        Ok(self.loop_ctl(tag)?.budget.get())
+    }
+
+    /// How many passes the loop tagged `tag` ran in the last forward: its
+    /// budget for a `for_n` loop that was not stopped, the realised depth
+    /// for a conditional one. 0 before any forward.
+    pub fn loop_steps(&self, tag: &str) -> Result<usize> {
+        Ok(self.loop_ctl(tag)?.steps.get())
     }
 }

@@ -75,7 +75,7 @@ fn test_loop_while() {
     // Result: [8, 16]
     let graph = FlowBuilder::from(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
         .loop_body(Doubler)
-        .while_cond(ThresholdHalt::new(10.0), 20)
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 10.0), 20)
         .build()
         .unwrap();
 
@@ -99,7 +99,7 @@ fn test_loop_while_immediate_halt() {
     // While checks before body, so body never runs
     let graph = FlowBuilder::from(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
         .loop_body(Doubler)
-        .while_cond(ThresholdHalt::new(0.5), 20)
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 0.5), 20)
         .build()
         .unwrap();
 
@@ -128,7 +128,7 @@ fn test_loop_until() {
     // Result: [8, 16]
     let graph = FlowBuilder::from(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
         .loop_body(Doubler)
-        .until_cond(ThresholdHalt::new(10.0), 20)
+        .until_module(ThresholdHalt::new(10.0), 20)
         .build()
         .unwrap();
 
@@ -152,7 +152,7 @@ fn test_loop_until_at_least_once() {
     // but Until always runs body at least once
     let graph = FlowBuilder::from(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
         .loop_body(Doubler)
-        .until_cond(ThresholdHalt::new(0.5), 20)
+        .until_module(ThresholdHalt::new(0.5), 20)
         .build()
         .unwrap();
 
@@ -190,7 +190,7 @@ fn test_loop_while_parameters() {
     // While loop with body + condition — both contribute parameters
     let graph = FlowBuilder::from(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
         .loop_body(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
-        .while_cond(
+        .while_module(
             Linear::on_device(2, 1, crate::tensor::test_device()).unwrap(),
             10,
         )
@@ -334,7 +334,7 @@ fn test_loop_no_traces_without_trace_impl() {
     assert!(graph.traces("any").is_none());
 }
 
-// --- LoopBody / TraceEmit tests ---
+// --- LoopBody / LoopStep tests ---
 
 /// LoopBody that publishes two named per-iteration traces.
 /// Returns 2*x as the next state, emits "double" = 2*x and "quad" = 4*x.
@@ -352,12 +352,12 @@ impl LoopBody for EmittingDoubler {
         &self,
         input: &Variable,
         _refs: &HashMap<String, Variable>,
-        emit: &mut TraceEmit<'_>,
+        it: &mut LoopStep<'_>,
     ) -> Result<Variable> {
         let two_x = input.add(input)?;
         let four_x = two_x.add(&two_x)?;
-        emit.publish("double", two_x.clone());
-        emit.publish("quad", four_x);
+        it.publish("double", two_x.clone());
+        it.publish("quad", four_x);
         Ok(two_x)
     }
 }
@@ -390,14 +390,14 @@ impl LoopBody for SparseEmitter {
         &self,
         input: &Variable,
         _refs: &HashMap<String, Variable>,
-        emit: &mut TraceEmit<'_>,
+        it: &mut LoopStep<'_>,
     ) -> Result<Variable> {
         let i = *self.step_count.borrow();
         *self.step_count.borrow_mut() += 1;
         let out = input.add(input)?;
-        emit.publish("always", out.clone());
+        it.publish("always", out.clone());
         if i.is_multiple_of(2) {
-            emit.publish("even_only", out.clone());
+            it.publish("even_only", out.clone());
         }
         Ok(out)
     }
@@ -418,11 +418,11 @@ impl LoopBody for DupEmitter {
         &self,
         input: &Variable,
         _refs: &HashMap<String, Variable>,
-        emit: &mut TraceEmit<'_>,
+        it: &mut LoopStep<'_>,
     ) -> Result<Variable> {
         let two_x = input.add(input)?;
-        emit.publish("dup", two_x.clone());
-        emit.publish("dup", two_x.clone());
+        it.publish("dup", two_x.clone());
+        it.publish("dup", two_x.clone());
         Ok(two_x)
     }
 }
@@ -443,7 +443,7 @@ impl LoopBody for AddCtxStep {
         &self,
         input: &Variable,
         refs: &HashMap<String, Variable>,
-        _emit: &mut TraceEmit<'_>,
+        _it: &mut LoopStep<'_>,
     ) -> Result<Variable> {
         match refs.get("ctx") {
             Some(ctx) => input.add(ctx),
@@ -572,7 +572,7 @@ fn test_loop_body_emit_dup_panics() {
         .unwrap();
 
     let x = Variable::new(from_f32(&[1.0], &[1, 1]), false);
-    // Must panic on the second emit.publish("dup", ...) within the same step.
+    // Must panic on the second it.publish("dup", ...) within the same step.
     let _ = graph.forward(&x);
 }
 
@@ -672,5 +672,334 @@ fn test_loop_traces_batched_keep_full_batch() {
                 d[i]
             );
         }
+    }
+}
+
+// --- Iteration budget, stop, and the conditional loops ---
+
+/// Doubles the state and stops on the pass given, counted from 0.
+struct StopAt(usize);
+impl Module for StopAt {
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        forward_via_step(self, input)
+    }
+    fn as_loop_body(&self) -> Option<&dyn LoopBody> {
+        Some(self)
+    }
+}
+impl LoopBody for StopAt {
+    fn step(
+        &self,
+        input: &Variable,
+        _refs: &HashMap<String, Variable>,
+        it: &mut LoopStep<'_>,
+    ) -> Result<Variable> {
+        let h = input.add(input)?;
+        if it.index() == self.0 {
+            return it.stop(h);
+        }
+        Ok(h)
+    }
+}
+
+/// A condition module reading a tag: positive while the state's maximum is
+/// below the tagged value's.
+struct BelowTag;
+impl Module for BelowTag {
+    fn forward(&self, _input: &Variable) -> Result<Variable> {
+        Err(crate::tensor::TensorError::new("BelowTag needs its tag"))
+    }
+    fn as_named_input(&self) -> Option<&dyn NamedInputModule> {
+        Some(self)
+    }
+}
+impl NamedInputModule for BelowTag {
+    fn forward_named(
+        &self,
+        input: &Variable,
+        refs: &HashMap<String, Variable>,
+    ) -> Result<Variable> {
+        refs["limit"].max()?.sub(&input.max()?)
+    }
+}
+
+fn run_loop(graph: &Graph, input: &[f32]) -> Vec<f32> {
+    let x = Variable::new(from_f32(input, &[1, input.len() as i64]), false);
+    graph.forward(&x).unwrap().data().to_f32_vec().unwrap()
+}
+
+#[test]
+fn a_loop_budget_is_read_and_changed_by_tag() {
+    let graph = FlowBuilder::from(Identity)
+        .tag("in")
+        .loop_body(Doubler)
+        .for_n(3)
+        .tag("refine")
+        .build()
+        .unwrap();
+
+    assert_eq!(graph.loop_iterations("refine").unwrap(), 3);
+    assert_eq!(graph.loop_steps("refine").unwrap(), 0, "no forward yet");
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![8.0, 16.0]);
+    assert_eq!(graph.loop_steps("refine").unwrap(), 3);
+
+    graph.set_loop_iterations("refine", 5).unwrap();
+    assert_eq!(graph.loop_iterations("refine").unwrap(), 5);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![32.0, 64.0]);
+    assert_eq!(graph.loop_steps("refine").unwrap(), 5);
+
+    // The path form reaches the same loop.
+    graph.set_loop_iterations_at("refine", 1).unwrap();
+    assert_eq!(graph.loop_iterations_at("refine").unwrap(), 1);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![2.0, 4.0]);
+    assert_eq!(graph.loop_steps_at("refine").unwrap(), 1);
+
+    let zero = graph
+        .set_loop_iterations("refine", 0)
+        .unwrap_err()
+        .to_string();
+    assert!(zero.contains("at least 1 iteration"), "{zero}");
+    assert_eq!(
+        graph.loop_iterations("refine").unwrap(),
+        1,
+        "a refused budget changes nothing"
+    );
+
+    let not_a_loop = graph.set_loop_iterations("in", 2).unwrap_err().to_string();
+    assert!(not_a_loop.contains("is not a loop"), "{not_a_loop}");
+    assert!(
+        not_a_loop.contains("refine"),
+        "names the loops: {not_a_loop}"
+    );
+    let unknown = graph.loop_steps("refin").unwrap_err().to_string();
+    assert!(unknown.contains("is not a tag"), "{unknown}");
+    assert!(unknown.contains("refine"), "names the loops: {unknown}");
+}
+
+#[test]
+fn a_conditional_loop_budget_is_a_cap() {
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .while_cond(|x, _| Ok(x.max()?.item()? < 1000.0), 2)
+        .tag("grow")
+        .build()
+        .unwrap();
+    assert_eq!(run_loop(&graph, &[1.0]), vec![4.0], "capped at 2 passes");
+    graph.set_loop_iterations("grow", 20).unwrap();
+    assert_eq!(
+        run_loop(&graph, &[1.0]),
+        vec![1024.0],
+        "the condition ends it"
+    );
+    assert_eq!(graph.loop_steps("grow").unwrap(), 10);
+}
+
+#[test]
+fn a_body_stops_the_loop_with_its_state() {
+    for (stop_at, want, steps) in [(0, 2.0, 1), (2, 8.0, 3), (99, 32.0, 5)] {
+        let graph = FlowBuilder::from(Identity)
+            .loop_body(StopAt(stop_at))
+            .for_n(5)
+            .tag("l")
+            .build()
+            .unwrap();
+        assert_eq!(run_loop(&graph, &[1.0]), vec![want], "stop at {stop_at}");
+        assert_eq!(graph.loop_steps("l").unwrap(), steps, "stop at {stop_at}");
+    }
+    // A stop also ends a conditional loop whose condition would go on.
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(StopAt(1))
+        .do_while_cond(|_, _| Ok(true), 9)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(run_loop(&graph, &[1.0]), vec![4.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 2);
+}
+
+#[test]
+fn while_runs_while_true_and_checks_before() {
+    let build = |limit: f64| {
+        FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .while_cond(move |x, _| Ok(x.max()?.item()? < limit), 20)
+            .tag("l")
+            .build()
+            .unwrap()
+    };
+    let graph = build(10.0);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![8.0, 16.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+
+    // False on the first check: the body never runs.
+    let graph = build(0.5);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![1.0, 2.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 0);
+}
+
+#[test]
+fn do_while_runs_while_true_and_checks_after() {
+    let build = |limit: f64| {
+        FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .do_while_cond(move |x, _| Ok(x.max()?.item()? < limit), 20)
+            .tag("l")
+            .build()
+            .unwrap()
+    };
+    let graph = build(10.0);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![8.0, 16.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+
+    // False from the start: the body still runs once.
+    let graph = build(0.5);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![2.0, 4.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 1);
+}
+
+#[test]
+fn until_runs_until_true_and_checks_after() {
+    let build = |limit: f64| {
+        FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .until_cond(move |x, _| Ok(x.max()?.item()? > limit), 20)
+            .tag("l")
+            .build()
+            .unwrap()
+    };
+    let graph = build(10.0);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![8.0, 16.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+
+    // True from the start: the body still runs once.
+    let graph = build(0.5);
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![2.0, 4.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 1);
+}
+
+#[test]
+fn a_condition_reads_the_index_a_tag_and_what_the_body_published() {
+    // Until the body's published "double" exceeds four times the tagged
+    // input: [2,4], [4,8], [8,16] against a limit of 8.
+    let graph = FlowBuilder::from(Identity)
+        .tag("limit")
+        .loop_body(EmittingDoubler)
+        .until_cond(
+            |_, it| {
+                let double = it.published("double").expect("the body published it");
+                Ok(double.max()?.item()? > 4.0 * it.tagged("limit")?.max()?.item()?)
+            },
+            20,
+        )
+        .using(&["limit"])
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(run_loop(&graph, &[1.0, 2.0]), vec![8.0, 16.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+
+    // A `while` check before the first pass finds nothing published yet,
+    // and the index it sees is the pass it is deciding about.
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(EmittingDoubler)
+        .while_cond(
+            |_, it| Ok(it.published("double").is_none() || it.index() < 2),
+            9,
+        )
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(run_loop(&graph, &[1.0]), vec![4.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 2);
+
+    // A tag that was not wired is an error naming it.
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .while_cond(|_, it| Ok(it.tagged("limit")?.item()? > 0.0), 3)
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0], &[1, 1]), false);
+    let err = graph.forward(&x).unwrap_err().to_string();
+    assert!(err.contains("limit") && err.contains(".using"), "{err}");
+}
+
+#[test]
+fn a_condition_can_take_tags_with_a_plain_body() {
+    // The body reads no refs; `.using()` is accepted for the condition.
+    let graph = FlowBuilder::from(Identity)
+        .tag("limit")
+        .through(ScaleBy(0.125))
+        .loop_body(Doubler)
+        .while_module(BelowTag, 20)
+        .using(&["limit"])
+        .tag("l")
+        .build()
+        .unwrap();
+    // State starts at 1 against a limit of 8: 1, 2, 4 run, 8 does not.
+    assert_eq!(run_loop(&graph, &[8.0]), vec![8.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+}
+
+#[test]
+fn a_module_condition_is_true_when_positive() {
+    // ThresholdHalt is positive once the maximum exceeds its threshold.
+    let state = |graph: Graph| run_loop(&graph, &[1.0, 2.0]);
+    let from = || FlowBuilder::from(Identity).loop_body(Doubler);
+    // until: positive ends the loop.
+    assert_eq!(
+        state(
+            from()
+                .until_module(ThresholdHalt::new(10.0), 20)
+                .build()
+                .unwrap()
+        ),
+        vec![8.0, 16.0]
+    );
+    // while: positive runs the next pass, so "not exceeded yet" runs none.
+    assert_eq!(
+        state(
+            from()
+                .while_module(ThresholdHalt::new(10.0), 20)
+                .build()
+                .unwrap()
+        ),
+        vec![1.0, 2.0]
+    );
+    // do_while: one pass, then the same answer ends it.
+    assert_eq!(
+        state(
+            from()
+                .do_while_module(ThresholdHalt::new(10.0), 20)
+                .build()
+                .unwrap()
+        ),
+        vec![2.0, 4.0]
+    );
+    // Exceeded from the start: while and do_while run to the budget.
+    assert_eq!(
+        state(
+            from()
+                .while_module(ThresholdHalt::new(0.5), 3)
+                .build()
+                .unwrap()
+        ),
+        vec![8.0, 16.0]
+    );
+    assert_eq!(
+        state(
+            from()
+                .do_while_module(ThresholdHalt::new(0.5), 3)
+                .build()
+                .unwrap()
+        ),
+        vec![8.0, 16.0]
+    );
+}
+
+/// Multiplies the state by a constant.
+struct ScaleBy(f64);
+impl Module for ScaleBy {
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        input.mul_scalar(self.0)
     }
 }

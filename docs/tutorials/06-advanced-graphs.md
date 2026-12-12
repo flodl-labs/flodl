@@ -98,7 +98,7 @@ the previous state to the current stream.
 ## Loops
 
 The `loop_body` builder repeats a body module, feeding each iteration's
-output as the next iteration's input. Three termination modes cover
+output as the next iteration's input. Four ways to end it cover
 different use cases.
 
 ### Fixed iteration with for_n
@@ -118,33 +118,114 @@ through time (BPTT) with no special handling.
 indirection when they are not. Loops without `.using()` run a tight
 `body.forward()` loop with no HashMap construction.
 
-### Conditional loops with while_cond and until_cond
+### Conditional loops
 
-Both take a condition module and a maximum iteration count. The condition
-module receives the current state and returns a scalar.
-**Positive (> 0) means halt.**
+A conditional loop takes a condition and a maximum iteration count. The
+three verbs are the ones every language has:
 
-**while_cond** checks the condition *before* each body execution (0 to
-max iterations):
+| Method | Condition checked | A true condition | Passes |
+|--------|-------------------|------------------|--------|
+| `while_cond` | before each pass | runs the next pass | 0 to max |
+| `do_while_cond` | after each pass | runs the next pass | 1 to max |
+| `until_cond` | after each pass | ends the loop | 1 to max |
+
+The condition is a closure returning a `bool`. It receives the current
+state and the pass it is asked about:
 
 ```rust
-.loop_body(refine).while_cond(ThresholdHalt::new(100.0), 20)
+.loop_body(refine).while_cond(|x, _| Ok(x.max()?.item()? < 100.0), 20)
+.loop_body(refine).until_cond(|_, it| Ok(it.index() >= 3), 20)
 ```
 
-**until_cond** runs the body first, then checks (1 to max iterations):
+`it` is a `LoopStep`, the same value a `LoopBody` gets:
+
+- `it.index()` is the pass number, from 0.
+- `it.tagged("name")` is a tagged value wired in with `.using(&["name"])`.
+- `it.published("name")` is the latest value the body published under
+  that name (see [per-iteration traces](#per-iteration-traces)).
+  A `while` check before the first pass finds `None`.
+
+So `while (this < that)` is written as it reads:
 
 ```rust
-.loop_body(refine).until_cond(LearnedHalt::new(hidden_dim)?, 20)
+.tag("limit")
+.loop_body(refine)
+.do_while_cond(|_, it| {
+    let err = it.published("err").expect("the body publishes it");
+    Ok(err.item()? > it.tagged("limit")?.item()?)
+}, 20)
+.using(&["limit"])
 ```
 
-### Built-in halt conditions
+Three things hold for every conditional loop:
 
-**ThresholdHalt(val)** - signals halt when the max element of the state
-exceeds the threshold. Parameter-free.
+- **The decision is for the whole batch.** A loop advances one state
+  tensor for all samples together. Per-sample halting is done in the
+  body, by freezing finished rows with a mask.
+- **Reading a tensor into a `bool` is a host readback**, one GPU sync
+  per check. `for_n` has none.
+- **A closure has no parameters to train.** A learned condition is a
+  module, below.
+
+### Condition modules
+
+`while_module`, `do_while_module` and `until_module` take a `Module` in
+place of the closure. Its single output is true when positive (> 0), and
+its parameters are the graph's, so it trains:
+
+```rust
+.loop_body(refine).until_module(LearnedHalt::new(hidden_dim)?, 20)
+```
 
 **LearnedHalt(dim)** - a learnable linear probe that projects the state
 to a scalar. The network learns when to stop (ACT pattern). Has trainable
 parameters.
+
+**ThresholdHalt(val)** - positive when the max element of the state
+exceeds the threshold. Parameter-free.
+
+Both are halt signals, so they belong in `until_module`. A condition
+module that implements `NamedInputModule` receives the `.using()` tags.
+
+### Leaving a loop from the body
+
+A `LoopBody` can end any loop, `for_n` included, as `break` would:
+
+```rust
+fn step(&self, x: &Variable, _refs: &Refs, it: &mut LoopStep) -> Result<Variable> {
+    let h = self.block.forward(x)?;
+    if it.index() >= 2 && self.settled(&h)? {
+        return it.stop(h);   // h is the loop's output, no further pass
+    }
+    Ok(h)                    // returning is "continue"
+}
+```
+
+### Changing a loop's depth
+
+The number a loop is built with is a budget, addressed by the loop's
+tag. `for_n` runs exactly that many passes, a conditional loop at most:
+
+```rust
+let g = FlowBuilder::from(embed)
+    .loop_body(block).for_n(6).tag("refine")
+    .build()?;
+
+g.set_loop_iterations("refine", 8)?;   // same weights, 8 passes
+g.loop_iterations("refine")?;          // 8
+g.loop_steps("refine")?;               // passes the last forward ran
+```
+
+A loop trained at one depth can be evaluated at another, or the depth
+drawn per training step. `loop_steps` is the realised depth of a
+conditional loop. The `_at` forms (`set_loop_iterations_at("encoder.refine", 8)`)
+reach a loop in a nested graph.
+
+Inside a captured CUDA graph only `for_n` can be recorded: a condition
+is read on the host at every pass, and a replay runs no host code, so a
+conditional loop refuses the capture. The capture records the depth the
+loop had, and a replay is refused once `set_loop_iterations` changed it:
+capture again.
 
 ### Loops with Using - external references
 
@@ -197,15 +278,15 @@ halting probability. These are not the body's main output (which the
 runner already feeds to the next iteration) but observation signals
 for the loss closure or for downstream analysis.
 
-The canonical pattern is `LoopBody` + `TraceEmit`. The body implements
-`step(input, refs, emit)` and calls `emit.publish("name", value)` for
+The canonical pattern is `LoopBody` + `LoopStep`. The body implements
+`step(input, refs, it)` and calls `it.publish("name", value)` for
 each per-iteration output it wants to expose; the runner harvests
 each step's emit map and appends entries into per-name vectors on
 the loop node. Same API across single-GPU, multi-GPU, and the El Che
 DDP path.
 
 ```rust
-use flodl::{LoopBody, TraceEmit, Variable, forward_via_step};
+use flodl::{LoopBody, LoopStep, Variable, forward_via_step};
 
 struct RefinementBlock {
     quality_head: Linear,
@@ -213,13 +294,13 @@ struct RefinementBlock {
 }
 
 impl LoopBody for RefinementBlock {
-    fn step(&self, x: &Variable, _refs: &Refs, emit: &mut TraceEmit)
+    fn step(&self, x: &Variable, _refs: &Refs, it: &mut LoopStep)
         -> Result<Variable>
     {
         let refined = self.inner.forward(x)?;
         let quality = self.quality_head.forward(&refined)?;
-        emit.publish("quality", quality.clone());
-        emit.publish("step_loss", refined.norm()?);
+        it.publish("quality", quality.clone());
+        it.publish("step_loss", refined.norm()?);
         Ok(refined)
     }
 }
@@ -249,8 +330,8 @@ let losses    = graph.traces("step_loss"); // Vec<Variable>, one per iteration
 ```
 
 Sparse emits are allowed: a step that does not call
-`emit.publish("name", ...)` simply does not grow that name's vector,
-so `traces["name"].len() <= n_iter`. `TraceEmit::publish` panics on
+`it.publish("name", ...)` simply does not grow that name's vector,
+so `traces["name"].len() <= n_iter`. `LoopStep::publish` panics on
 duplicate names within a single step (per-step dedup, always-on);
 cross-loop name reuse and tag-vs-trace key collisions are validated
 once per graph the first time traces are observed.
@@ -268,7 +349,7 @@ not need DDP-safe state (single-GPU only), the older
 `Module::trace() -> Option<Variable>` shortcut still compiles. It
 returns the most recently produced trace, the runner appends it
 under the implicit name set by the loop's `tag(...)`. Reach for
-`LoopBody` + `TraceEmit` whenever you need more than one stream,
+`LoopBody` + `LoopStep` whenever you need more than one stream,
 sparse emits, or DDP support.
 
 ## Gate - soft routing
@@ -416,7 +497,7 @@ let model = FlowBuilder::from(Linear::new(4, h)?).tag("input")
     .switch(ArgmaxSelector::new(h, 2)?, modules![Linear::new(h, h)?, Linear::new(h, h)?])
         .using(&["refined"])
     .through(StateAdd).using(&["memory"]).tag("memory")
-    .loop_body(Linear::new(h, h)?).while_cond(ThresholdHalt::new(100.0), 5)
+    .loop_body(Linear::new(h, h)?).while_cond(|x, _| Ok(x.max()?.item()? <= 100.0), 5)
     .through(Linear::new(h, 2)?)
     .build()?;
 
@@ -448,8 +529,12 @@ let output = model.forward(&test_input)?;
 | Backward ref | `tag("x")` ... `using(&["x"])` | Direct wire, same pass |
 | Forward ref | `using(&["x"])` ... `tag("x")` | State buffer, cross-pass |
 | Fixed loop | `loop_body(body).for_n(n)` | Exactly n iterations |
-| While loop | `loop_body(body).while_cond(cond, max)` | 0..max, check before body |
-| Until loop | `loop_body(body).until_cond(cond, max)` | 1..max, check after body |
+| While loop | `loop_body(body).while_cond(cond, max)` | 0..max, runs while true, check before body |
+| Do-while loop | `loop_body(body).do_while_cond(cond, max)` | 1..max, runs while true, check after body |
+| Until loop | `loop_body(body).until_cond(cond, max)` | 1..max, runs until true, check after body |
+| Learned condition | `..._module(module, max)` for each of the three | Module output positive = true |
+| Break | `return it.stop(h)` in `LoopBody::step` | Ends any loop with `h` as its output |
+| Loop depth | `tag("l")` ... `graph.set_loop_iterations("l", n)` | Changes the budget between forwards |
 | Loop + ref | `loop_body(body).for_n(n).using(&["x"])` | External ref at each iteration |
 | Auto-reset | override `reset()` on Module | Loop resets body before iterating |
 | Soft routing | `gate(router, modules![...])` | All execute, weighted sum |

@@ -37,7 +37,7 @@ pub(crate) fn sum_named_refs(
 
 /// Named per-iteration trace buffers, keyed by emit name.
 /// Populated by loop nodes whose body implements [`crate::nn::LoopBody`]
-/// and publishes via [`crate::nn::TraceEmit::publish`]. Distinct from
+/// and publishes via [`crate::nn::LoopStep::publish`]. Distinct from
 /// the legacy single-stream [`Node::trace_buf`] (keyed by post-loop tag).
 pub(crate) type NamedTraceStore = Rc<RefCell<HashMap<String, Vec<Variable>>>>;
 
@@ -53,12 +53,14 @@ pub(crate) struct Node {
     pub trace_buf: Option<Rc<RefCell<Vec<Variable>>>>,
     /// Named trace store for loop nodes whose body implements [`crate::nn::LoopBody`].
     /// One `Vec<Variable>` per published name, length equal to count of iterations
-    /// where the body called [`crate::nn::TraceEmit::publish`] for that name.
+    /// where the body called [`crate::nn::LoopStep::publish`] for that name.
     pub named_trace_buf: Option<NamedTraceStore>,
     /// Shared port list for loop nodes — the loop's run closure reads this
     /// at execution time to extract refs. Updated by wire_using when
     /// .using() is chained after a loop.
     pub loop_ports: Option<Rc<RefCell<Vec<String>>>>,
+    /// Iteration budget and last-forward pass count, for loop nodes.
+    pub loop_ctl: Option<super::loop_node::LoopCtl>,
 }
 
 #[derive(Clone, Debug)]

@@ -95,6 +95,7 @@ impl MapBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
 
@@ -140,6 +141,7 @@ fn wire_map(fb: &mut FlowBuilder, body: Box<dyn Module>, source: NodeRef, batche
             trace_buf: None,
             named_trace_buf: None,
             loop_ports: None,
+            loop_ctl: None,
         },
     );
 

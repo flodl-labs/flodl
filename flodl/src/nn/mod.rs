@@ -118,7 +118,7 @@ pub use scheduler::{
 
 // Deprecated `cuda_graph*` / `CudaGraph` spellings. See `crate::compat`.
 #[allow(deprecated)]
-pub use crate::compat::{CudaGraph, cuda_graph_capture, cuda_graph_pool_handle};
+pub use crate::compat::{CudaGraph, TraceEmit, cuda_graph_capture, cuda_graph_pool_handle};
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -276,7 +276,7 @@ pub trait Module {
 
     /// Upcast to [`LoopBody`] for loop bodies that publish named per-iteration traces.
     /// Override in types that implement `LoopBody` to enable multi-output trace
-    /// publishing via [`TraceEmit::publish`]. Default returns `None`, in which
+    /// publishing via [`LoopStep::publish`]. Default returns `None`, in which
     /// case the loop runner falls back to the legacy [`Module::trace`] path.
     fn as_loop_body(&self) -> Option<&dyn LoopBody> {
         None
@@ -393,32 +393,109 @@ pub trait NamedInputModule: Module {
     -> Result<Variable>;
 }
 
-/// Per-iteration emit channel handed to [`LoopBody::step`] by the loop runner.
+/// One pass of a loop, as the body and the condition see it.
 ///
-/// Body code calls [`TraceEmit::publish`] to publish named auxiliary outputs
-/// (one per published name per iteration). The runner harvests the map after
-/// each step and appends each entry into the loop's per-name vector, surfaced
-/// downstream via [`crate::graph::Graph::traces`].
+/// The loop runner hands a `LoopStep` to [`LoopBody::step`] and to a closure
+/// condition. It answers what a loop body usually needs to know:
 ///
-/// Use [`TraceEmit::discard`] when calling `step` outside a loop runner
+/// - [`index`](LoopStep::index): which pass this is, from 0.
+/// - [`tagged`](LoopStep::tagged): a tagged value wired in with `.using()`.
+/// - [`publish`](LoopStep::publish): a named value for this pass, read
+///   afterwards with [`crate::graph::Graph::traces`].
+/// - [`published`](LoopStep::published): the latest value published under a
+///   name, which is how a condition reads what the body computed.
+/// - [`stop`](LoopStep::stop): leave the loop with this pass's state, as
+///   `break` would.
+///
+/// Use [`LoopStep::discard`] when calling `step` outside a loop runner
 /// (typically from a `Module::forward` shim that delegates to `step` for
 /// bodies that don't have a separate non-loop forward path).
-pub struct TraceEmit<'a> {
+pub struct LoopStep<'a> {
     named: Option<&'a mut HashMap<String, Variable>>,
+    refs: Option<&'a HashMap<String, Variable>>,
+    latest: Option<&'a HashMap<String, Variable>>,
+    index: usize,
+    stopped: bool,
 }
 
-impl<'a> TraceEmit<'a> {
-    /// Construct an emitter that drops every publish call. Useful when calling
-    /// [`LoopBody::step`] from a non-loop context where traces are irrelevant.
-    /// Lifetime is generic so the result coerces into any caller's expected
-    /// `&mut TraceEmit<'_>` slot (mutable references are invariant in their
-    /// lifetime parameter, so a fixed `'static` would not coerce).
-    pub fn discard() -> TraceEmit<'a> {
-        TraceEmit { named: None }
+impl<'a> LoopStep<'a> {
+    /// A step outside any loop: pass 0, no tagged values, and every publish
+    /// dropped. Lifetime is generic so the result coerces into any caller's
+    /// expected `&mut LoopStep<'_>` slot (mutable references are invariant in
+    /// their lifetime parameter, so a fixed `'static` would not coerce).
+    pub fn discard() -> LoopStep<'a> {
+        LoopStep {
+            named: None,
+            refs: None,
+            latest: None,
+            index: 0,
+            stopped: false,
+        }
     }
 
-    pub(crate) fn new(named: &'a mut HashMap<String, Variable>) -> Self {
-        TraceEmit { named: Some(named) }
+    /// The step the loop runner hands to the body: `named` collects this
+    /// pass's publishes, `latest` holds the previous passes' ones.
+    pub(crate) fn for_body(
+        index: usize,
+        refs: &'a HashMap<String, Variable>,
+        latest: &'a HashMap<String, Variable>,
+        named: &'a mut HashMap<String, Variable>,
+    ) -> Self {
+        LoopStep {
+            named: Some(named),
+            refs: Some(refs),
+            latest: Some(latest),
+            index,
+            stopped: false,
+        }
+    }
+
+    /// The step the loop runner hands to a condition: read-only.
+    pub(crate) fn for_cond(
+        index: usize,
+        refs: &'a HashMap<String, Variable>,
+        latest: &'a HashMap<String, Variable>,
+    ) -> Self {
+        LoopStep {
+            named: None,
+            refs: Some(refs),
+            latest: Some(latest),
+            index,
+            stopped: false,
+        }
+    }
+
+    /// Whether the body asked to leave the loop on this pass.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Which pass of the current forward this is, counted from 0. A
+    /// condition checked before a pass sees that pass's index; one checked
+    /// after it sees the index of the pass that just ran.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// A tagged value wired into the loop with `.using(&["name"])`. An
+    /// error names the tag when it was not wired.
+    pub fn tagged(&self, name: &str) -> Result<&'a Variable> {
+        self.refs.and_then(|r| r.get(name)).ok_or_else(|| {
+            crate::tensor::TensorError::new(&format!(
+                "loop step: no tagged value {name:?}, wire it with .using(&[{name:?}]) after the loop"
+            ))
+        })
+    }
+
+    /// The latest value published under `name`: this pass's when the body
+    /// already published it, otherwise the most recent earlier pass's.
+    /// `None` before any pass published it, which is what a `while`
+    /// condition sees on its first check.
+    pub fn published(&self, name: &str) -> Option<&Variable> {
+        if let Some(v) = self.named.as_deref().and_then(|n| n.get(name)) {
+            return Some(v);
+        }
+        self.latest.and_then(|l| l.get(name))
     }
 
     /// Publish a named per-iteration value. Panics if `name` was already
@@ -428,12 +505,30 @@ impl<'a> TraceEmit<'a> {
         if let Some(named) = self.named.as_deref_mut() {
             if named.contains_key(name) {
                 panic!(
-                    "TraceEmit::publish: name {:?} already published this step",
+                    "LoopStep::publish: name {:?} already published this step",
                     name
                 );
             }
             named.insert(name.to_string(), v);
         }
+    }
+
+    /// Leave the loop: `state` becomes the loop's output and no further
+    /// pass runs, whatever the budget or the condition say. It returns the
+    /// step's result, so the body leaves in the same statement:
+    ///
+    /// ```ignore
+    /// if settled(&h)? {
+    ///     return it.stop(h);
+    /// }
+    /// ```
+    ///
+    /// The stop is for the whole batch, since a loop advances one state
+    /// tensor for every sample together.
+    #[must_use = "return the result: `return it.stop(state);`"]
+    pub fn stop(&mut self, state: Variable) -> Result<Variable> {
+        self.stopped = true;
+        Ok(state)
     }
 }
 
@@ -441,7 +536,7 @@ impl<'a> TraceEmit<'a> {
 ///
 /// Implementing `LoopBody` is opt-in. Bodies that don't implement it stay on
 /// the legacy single-stream [`Module::trace`] path. Bodies that do implement
-/// it can publish any number of named values per iteration via the [`TraceEmit`]
+/// it can publish any number of named values per iteration via the [`LoopStep`]
 /// passed into [`step`](LoopBody::step), with no body-side `RefCell` state.
 ///
 /// Refs are always passed (possibly empty), folding what would otherwise be a
@@ -463,11 +558,11 @@ impl<'a> TraceEmit<'a> {
 ///         &self,
 ///         x: &Variable,
 ///         _refs: &HashMap<String, Variable>,
-///         emit: &mut TraceEmit<'_>,
+///         it: &mut LoopStep<'_>,
 ///     ) -> Result<Variable> {
 ///         let h = self.h_proj.forward(x)?;
-///         emit.publish("location", self.location_proj.forward(&h)?);
-///         emit.publish("content_logit", self.out_proj.forward(&h)?);
+///         it.publish("location", self.location_proj.forward(&h)?);
+///         it.publish("content_logit", self.out_proj.forward(&h)?);
 ///         Ok(h)
 ///     }
 /// }
@@ -483,7 +578,7 @@ pub trait LoopBody: Module {
         &self,
         input: &Variable,
         refs: &HashMap<String, Variable>,
-        emit: &mut TraceEmit<'_>,
+        it: &mut LoopStep<'_>,
     ) -> Result<Variable>;
 }
 
@@ -492,8 +587,8 @@ pub trait LoopBody: Module {
 /// calls `step` with a discarding emitter, and returns the result.
 pub fn forward_via_step<B: LoopBody + ?Sized>(body: &B, input: &Variable) -> Result<Variable> {
     let refs: HashMap<String, Variable> = HashMap::new();
-    let mut emit = TraceEmit::discard();
-    body.step(input, &refs, &mut emit)
+    let mut it = LoopStep::discard();
+    body.step(input, &refs, &mut it)
 }
 
 /// Recursively walk a module tree, calling f on each module exactly once.
