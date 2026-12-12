@@ -163,6 +163,15 @@ frameworks express naturally.
 | `conv_autoenc` | Conv2d encoder + ConvTranspose2d decoder | Transposed convolution throughput |
 | `resnet20` | ResNet-20 on 32x32 inputs, batch 64, SGD with momentum and weight decay | The launch-heavy case: 65 small tensors and a step of a few ms |
 
+PyTorch has two ways to write the attention of the `transformer` and
+`looped_transformer` rows, and each row runs both and reports the
+faster; the run prints both times. `nn.MultiheadAttention` is the usual
+one. It copies the packed query/key/value projection into a new layout
+and moves to a sequence-first layout around the attention kernel,
+copying again after it. Calling `F.scaled_dot_product_attention` on the
+projections directly skips both copies, runs 7 to 8% faster on these
+rows, and is what flodl's `MultiheadAttention` does.
+
 ### Tier 2 -- Graph builder patterns
 
 These use flodl's graph builder constructs. The PyTorch equivalents are

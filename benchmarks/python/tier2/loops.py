@@ -18,6 +18,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
 import harness  # noqa: E402
+from attention import ARMS, self_attention  # noqa: E402
 
 UNTIL_PASSES = 10
 BUDGET = 32
@@ -150,18 +151,11 @@ def run_until_heavy(device, **kwargs):
 def _mask(name, size, device, **kwargs):
     """Both ways PyTorch writes a mask loop, the faster one reported, as the
     flodl side does with its two."""
-    best = None
-    for arm in ("frozen", "compact"):
-        print(f"    arm: {arm}", file=sys.stderr)
+    def run(arm):
         model = LoopNet(size[1], size[2], arm, mask_targets(size[0], device)).to(device)
-        result = _train(name, size, device, model, **dict(kwargs))
-        result["arm"] = arm
-        per_step = result["median_epoch_ms"] / result["batches_per_epoch"]
-        print(f"    arm {arm}: {per_step:.3f} ms/step", file=sys.stderr)
-        if best is None or result["median_epoch_ms"] < best["median_epoch_ms"]:
-            best = result
-    print(f"    best: {best['arm']}", file=sys.stderr)
-    return best
+        return _train(name, size, device, model, **dict(kwargs))
+
+    return harness.best_arm(("frozen", "compact"), run)
 
 
 def run_mask(device, **kwargs):
@@ -192,12 +186,12 @@ class Looped(nn.Module):
     """One pre-norm block applied PASSES times, the embedded input re-added
     before each pass, and a readout after each."""
 
-    def __init__(self):
+    def __init__(self, arm):
         super().__init__()
         d = D_MODEL
         self.embedding = nn.Embedding(VOCAB, d)
         self.norm1 = nn.LayerNorm(d)
-        self.attn = nn.MultiheadAttention(d, HEADS, batch_first=True)
+        self.attn = self_attention(arm, d, HEADS)
         self.norm2 = nn.LayerNorm(d)
         self.fc1 = nn.Linear(d, 4 * d)
         self.fc2 = nn.Linear(4 * d, d)
@@ -210,33 +204,37 @@ class Looped(nn.Module):
         readouts = []
         for _ in range(PASSES):
             x = h + x0
-            a = self.norm1(x)
-            x = x + self.attn(a, a, a, need_weights=False)[0]
+            x = x + self.attn(self.norm1(x))
             h = x + self.fc2(F.gelu(self.fc1(self.norm2(x))))
             readouts.append(self.head(self.norm(h)))
         return readouts
 
 
 def run_looped_transformer(device, batches_per_epoch=10, batch_size=64, **kwargs):
-    model = Looped().to(device)
-    # Default and fused Adam time the same on this row.
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     batches = [(torch.randint(0, VOCAB, (batch_size, SEQ_LEN), device=device),
                 torch.randint(0, VOCAB, (batch_size * SEQ_LEN,), device=device))
                for _ in range(batches_per_epoch)]
 
-    def run_epoch():
-        epoch_loss = 0.0
-        for x, y in batches:
-            # The loss reads every pass's readout.
-            loss = sum(F.cross_entropy(r.reshape(-1, VOCAB), y) for r in model(x))
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            t = time.perf_counter()
-            epoch_loss += loss.item()
-            harness._ITEM[0] += time.perf_counter() - t
-        return epoch_loss / len(batches)
+    def run(arm):
+        model = Looped(arm).to(device)
+        # Default and fused Adam time the same on this row.
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 
-    return harness.run_epochs("looped_transformer", run_epoch, list(model.parameters()), device,
-                              batches_per_epoch=batches_per_epoch, batch_size=batch_size, **kwargs)
+        def run_epoch():
+            epoch_loss = 0.0
+            for x, y in batches:
+                # The loss reads every pass's readout.
+                loss = sum(F.cross_entropy(r.reshape(-1, VOCAB), y) for r in model(x))
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                t = time.perf_counter()
+                epoch_loss += loss.item()
+                harness._ITEM[0] += time.perf_counter() - t
+            return epoch_loss / len(batches)
+
+        return harness.run_epochs("looped_transformer", run_epoch, list(model.parameters()),
+                                  device, batches_per_epoch=batches_per_epoch,
+                                  batch_size=batch_size, **dict(kwargs))
+
+    return harness.best_arm(ARMS, run)

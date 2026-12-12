@@ -137,6 +137,22 @@ def run_benchmark(name, model, batches, device, optimizer,
                       batch_size=batches[0][0].shape[0], **kwargs)
 
 
+def best_arm(arms, run):
+    """Run `run(arm)` for each way of writing the row and return the
+    fastest result, tagged with its arm. Every arm's time is printed."""
+    best = None
+    for arm in arms:
+        print(f"    arm: {arm}", file=sys.stderr)
+        result = run(arm)
+        result["arm"] = arm
+        per_step = result["median_epoch_ms"] / result["batches_per_epoch"]
+        print(f"    arm {arm}: {per_step:.3f} ms/step", file=sys.stderr)
+        if best is None or result["median_epoch_ms"] < best["median_epoch_ms"]:
+            best = result
+    print(f"    best: {best['arm']}", file=sys.stderr)
+    return best
+
+
 def run_epochs(name, run_epoch, params, device, batches_per_epoch, batch_size,
                warmup_epochs=3, measured_epochs=20, runs=4):
     """Run a benchmark whose epoch is the callable `run_epoch` (returns the
