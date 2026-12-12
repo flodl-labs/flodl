@@ -1423,6 +1423,28 @@ extern "C" char* flodl_loop_rows_done(FlodlTensor mask, FlodlTensor done,
     }
 }
 
+extern "C" char* flodl_loop_active_rows(FlodlTensor mask, FlodlTensor idx,
+                                        int64_t active, int keep_on,
+                                        FlodlTensor* idx_out, int64_t* count) {
+    try {
+        auto m = unwrap(mask).reshape({active});
+        auto keep = keep_on ? (m != 0) : (m == 0);
+        auto out = idx ? unwrap(idx).masked_select(keep)
+                       : torch::nonzero(keep).squeeze(1);
+        *count = out.numel();
+        if (!idx && *count == active) {
+            *idx_out = nullptr;
+        } else {
+            *idx_out = wrap(std::move(out));
+        }
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 extern "C" char* flodl_loop_rows_idle(const FlodlTensor* done, int count,
                                       FlodlTensor* result) {
     try {

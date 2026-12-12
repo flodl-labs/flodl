@@ -147,3 +147,29 @@ fn changing_a_loops_depth() {
     g.forward(&input(2, 4)).unwrap();
     assert_eq!(g.loop_steps("refine").unwrap(), 8);
 }
+
+#[test]
+fn compacting() {
+    let target = from_f32(&[2.0, 4.0, 1.0], &[3]);
+    let g = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .compact()
+        .until_mask(
+            move |_, it| {
+                let mine = match it.active_rows() {
+                    Some(rows) => target.index_select(0, rows)?,
+                    None => target.clone(),
+                };
+                mine.le_scalar((it.index() + 1) as f64)
+            },
+            20,
+        )
+        .tag("l")
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 1.0, 1.0], &[3, 1]), false);
+    let y = g.forward(&x).unwrap().data().to_f32_vec().unwrap();
+    assert_eq!(y, vec![4.0, 16.0, 2.0]);
+    let steps = g.loop_steps_per_sample("l").unwrap();
+    assert_eq!(steps.to_f32_vec().unwrap(), vec![2.0, 4.0, 1.0]);
+}

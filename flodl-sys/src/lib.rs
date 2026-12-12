@@ -405,6 +405,13 @@ unsafe extern "C" {
         result: *mut FlodlTensor,
     ) -> *mut c_char;
 
+    pub fn flodl_index_copy(
+        t: FlodlTensor,
+        dim: i32,
+        index: FlodlTensor,
+        src: FlodlTensor,
+        result: *mut FlodlTensor,
+    ) -> *mut c_char;
     pub fn flodl_index_add(
         t: FlodlTensor,
         dim: i32,
@@ -1582,6 +1589,14 @@ unsafe extern "C" {
         read_all: i32,
         done_out: *mut FlodlTensor,
         all_done: *mut i32,
+    ) -> *mut c_char;
+    pub fn flodl_loop_active_rows(
+        mask: FlodlTensor,
+        idx: FlodlTensor,
+        active: i64,
+        keep_on: i32,
+        idx_out: *mut FlodlTensor,
+        count: *mut i64,
     ) -> *mut c_char;
     pub fn flodl_loop_rows_idle(
         done: *const FlodlTensor,

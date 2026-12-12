@@ -238,10 +238,66 @@ pass for you.
 What a mask does not do:
 
 - **It saves no compute for finished rows while others run.** They still
-  go through the body; their result is discarded.
+  go through the body; their result is discarded. `compact()`, below,
+  is the form that does save it.
 - **A body that mixes rows sees them.** Batch statistics include the
   finished rows.
 - **Published values** are published for every row on every pass that ran.
+
+### Compacting - run the body on the rows not done yet
+
+`.compact()` before a mask condition makes each pass run on the active
+rows only, in place of running every row and discarding the finished
+ones:
+
+```rust
+.loop_body(refine)
+.compact()
+.until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
+```
+
+The results, the gradients and the per-row counts are the same. The work
+is not: a pass costs what its active rows cost, plus a gather and a
+scatter. On an RTX 5060 Ti, one training step of a 3-layer body at batch
+256, against the plain mask loop:
+
+| Width | 63% of rows active on average | 33% active |
+|-------|-------------------------------|------------|
+| 512 (1 layer, batch 128) | 17% slower | 12% slower |
+| 1024 | 18% faster | 41% faster |
+| 2048 | 20% faster | 38% faster |
+| 4096 | 23% faster | 40% faster |
+
+So it pays once a pass is heavy enough for rows to matter, by more the
+earlier rows finish, and loses on a small body. It is off by default:
+measure your own loop.
+
+In a compact loop the body and the mask closure see the active rows only:
+
+- The state has one row per active row, and the mask returns one entry
+  per active row.
+- A tagged value wired in with `.using()` is narrowed to the same rows
+  when its first dimension is the batch.
+- A published value has one row per active row of its pass.
+- Anything else per row, such as a tensor the closure captured, you
+  narrow yourself with `it.active_rows()`, the batch indices of the rows
+  in this pass (`None` while every row is in):
+
+```rust
+.until_mask(move |_, it| {
+    let mine = match it.active_rows() {
+        Some(rows) => target.index_select(0, rows)?,
+        None => target.clone(),
+    };
+    mine.le_scalar((it.index() + 1) as f64)
+}, 20)
+```
+
+- A body that mixes rows (batch statistics) mixes the active ones only.
+
+`compact()` applies to mask conditions only, and a compact loop cannot
+be recorded in a captured CUDA graph, whose shapes are fixed. Both are
+errors that say so.
 
 ### What a condition costs
 
@@ -652,6 +708,7 @@ let output = model.forward(&test_input)?;
 | Do-while loop | `loop_body(body).do_while_cond(cond, max)` | 1..max, runs while true, check after body |
 | Until loop | `loop_body(body).until_cond(cond, max)` | 1..max, runs until true, check after body |
 | Per-sample condition | `..._mask(\|x, it\| mask, max)` for each of the three | One mask entry per row; a done row keeps its state |
+| Compacting | `.compact()` before a mask condition | Each pass runs on the rows not done yet |
 | Learned condition | `..._module(module, max)` for each of the three | Module output positive = true |
 | Break | `return it.stop(h)` in `LoopBody::step` | Ends any loop with `h` as its output |
 | Loop depth | `tag("l")` ... `graph.set_loop_iterations("l", n)` | Changes the budget between forwards |

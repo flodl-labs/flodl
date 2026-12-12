@@ -503,6 +503,14 @@ impl Variable {
         Ok(Variable::wrap(result))
     }
 
+    /// Replace the slices at `index` along `dim` with the slices of `src`,
+    /// in order. Out of place; gradients flow to `src` for the replaced
+    /// slices and to `self` for the others.
+    pub fn index_copy(&self, dim: i32, index: &Tensor, src: &Variable) -> Result<Variable> {
+        let result = self.data().index_copy(dim, index, &src.data())?;
+        Ok(Variable::wrap(result))
+    }
+
     /// Select multiple indices along `dim` using a 1-D index tensor.
     pub fn index_select(&self, dim: i32, index: &Tensor) -> Result<Variable> {
         let result = self.data().index_select(dim, index)?;
