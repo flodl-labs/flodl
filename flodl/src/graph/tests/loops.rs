@@ -1420,3 +1420,163 @@ fn a_mask_of_the_wrong_shape_is_refused() {
     let err = plain.loop_steps_per_sample("l").unwrap_err().to_string();
     assert!(err.contains("mask condition"), "{err}");
 }
+
+// --- Compacting mask loops: the body runs on the rows not done yet ---
+
+#[test]
+fn a_compact_loop_gives_what_the_frozen_one_gives() {
+    let below = |limit: f64| {
+        move |x: &Variable, _: &LoopStep<'_>| x.data().max_dim(-1, false)?.lt_scalar(limit)
+    };
+    let batch = [1.0f32, 3.0, 4.0, 0.5, 100.0, 0.0, 9.0, 9.0, 0.1, 0.2];
+    for verb in ["until", "while", "do_while"] {
+        let build = |compact: bool| {
+            let lb = FlowBuilder::from(Identity).loop_body(Doubler);
+            let lb = if compact { lb.compact() } else { lb };
+            let fb = match verb {
+                "until" => lb.until_mask(row_max_over(10.0), 6),
+                "while" => lb.while_mask(below(10.0), 6),
+                _ => lb.do_while_mask(below(10.0), 6),
+            };
+            fb.tag("l").build().unwrap()
+        };
+        let (frozen, compact) = (build(false), build(true));
+        assert_eq!(
+            rows(&compact, &batch, 2),
+            rows(&frozen, &batch, 2),
+            "{verb}"
+        );
+        assert_eq!(
+            compact.loop_steps("l").unwrap(),
+            frozen.loop_steps("l").unwrap(),
+            "{verb}"
+        );
+        assert_eq!(
+            compact
+                .loop_steps_per_sample("l")
+                .unwrap()
+                .to_f32_vec()
+                .unwrap(),
+            frozen
+                .loop_steps_per_sample("l")
+                .unwrap()
+                .to_f32_vec()
+                .unwrap(),
+            "{verb}"
+        );
+    }
+}
+
+#[test]
+fn a_compact_loop_trains_like_the_frozen_one() {
+    let grads = |compact: bool| {
+        let scale = Linear::no_bias_on_device(1, 1, crate::tensor::test_device()).unwrap();
+        let lb = FlowBuilder::from(Identity).loop_body(scale);
+        let lb = if compact { lb.compact() } else { lb };
+        let graph = lb.until_mask(row_max_over(10.0), 20).build().unwrap();
+        let w = graph.parameters().remove(0);
+        w.variable.set_data(from_f32(&[2.0], &[1, 1]));
+        let x = Variable::new(from_f32(&[1.0, 4.0, 0.3], &[3, 1]), true);
+        graph
+            .forward(&x)
+            .unwrap()
+            .sum()
+            .unwrap()
+            .backward()
+            .unwrap();
+        (
+            w.variable.grad().unwrap().to_f32_vec().unwrap(),
+            x.grad().unwrap().to_f32_vec().unwrap(),
+        )
+    };
+    let (frozen, compact) = (grads(false), grads(true));
+    for (a, b) in frozen.0.iter().zip(&compact.0) {
+        assert!((a - b).abs() < 1e-3, "weight gradient: {a} against {b}");
+    }
+    assert_eq!(frozen.1, compact.1, "input gradient");
+}
+
+#[test]
+fn a_compact_loop_shows_the_body_and_the_mask_the_active_rows_only() {
+    // The body records how many rows it was given on each pass; the tagged
+    // input is narrowed with the state; a tensor the mask captured is
+    // narrowed by hand with active_rows().
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let target = from_f32(&[3.0, 1.0, 2.0, 3.0], &[4]);
+    let graph = FlowBuilder::from(Identity)
+        .tag("x0")
+        .loop_with(Doubler, move |double, x, it| {
+            let x0 = it.tagged("x0")?;
+            assert_eq!(x0.shape(), x.shape(), "the tag is narrowed with the state");
+            log.borrow_mut().push(x.shape()[0]);
+            it.publish("rows", x.clone());
+            double.forward(x)?.add(&x0.mul_scalar(0.0)?)
+        })
+        .compact()
+        .until_mask(
+            move |_, it| {
+                let mine = match it.active_rows() {
+                    Some(ix) => target.index_select(0, ix)?,
+                    None => target.clone(),
+                };
+                mine.le_scalar((it.index() + 1) as f64)
+            },
+            9,
+        )
+        .using(&["x0"])
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(
+        rows(&graph, &[1.0, 1.0, 1.0, 1.0], 1),
+        vec![8.0, 2.0, 4.0, 8.0]
+    );
+    assert_eq!(
+        *seen.borrow(),
+        vec![4, 3, 2],
+        "rows the body ran on, per pass"
+    );
+    let published: Vec<i64> = graph
+        .traces("rows")
+        .unwrap()
+        .iter()
+        .map(|t| t.shape()[0])
+        .collect();
+    assert_eq!(
+        published,
+        vec![4, 3, 2],
+        "a published value has the active rows"
+    );
+    let steps = graph.loop_steps_per_sample("l").unwrap();
+    assert_eq!(steps.to_f32_vec().unwrap(), vec![3.0, 1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn compact_is_refused_where_it_cannot_apply() {
+    let err = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .compact()
+        .for_n(3)
+        .build()
+        .err()
+        .expect("compact needs a mask")
+        .to_string();
+    assert!(
+        err.contains("compact() applies to a mask condition"),
+        "{err}"
+    );
+
+    // A mask sized for the whole batch once rows have dropped out.
+    let whole = from_f32(&[1.0, 5.0], &[2]);
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .compact()
+        .until_mask(move |_, it| whole.le_scalar((it.index() + 1) as f64), 9)
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 1.0], &[2, 1]), false);
+    let err = graph.forward(&x).unwrap_err().to_string();
+    assert!(err.contains("one entry per active row"), "{err}");
+    assert!(err.contains("active_rows()"), "{err}");
+}

@@ -327,6 +327,10 @@ char* flodl_index_select(FlodlTensor t, int dim, FlodlTensor index,
                        FlodlTensor* result);
 char* flodl_index_add(FlodlTensor t, int dim, FlodlTensor index,
                     FlodlTensor src, FlodlTensor* result);
+// Out-of-place index_copy: t with the slices at `index` along `dim`
+// replaced by the slices of `src`.
+char* flodl_index_copy(FlodlTensor t, int dim, FlodlTensor index,
+                     FlodlTensor src, FlodlTensor* result);
 
 // --- Concatenation ---
 
@@ -831,6 +835,15 @@ char* flodl_autograd_unknown_leaves(
 char* flodl_loop_rows_done(FlodlTensor mask, FlodlTensor done, int64_t rows,
                            int ends_on, int read_all, FlodlTensor* done_out,
                            int* all_done);
+
+// The rows of a compacting masked loop that go on. `mask` has `active`
+// entries, one per row still running, whose indices into the batch are
+// `idx` (null: every row of the batch, in order). A row goes on when its
+// entry is non-zero (`keep_on` != 0) or zero (`keep_on` == 0). `idx_out`
+// holds the surviving indices, or null when `idx` was null and every row
+// survived; `count` is their number, read on the host.
+char* flodl_loop_active_rows(FlodlTensor mask, FlodlTensor idx, int64_t active,
+                             int keep_on, FlodlTensor* idx_out, int64_t* count);
 
 // How many of `count` boolean masks each row is set in, as float32.
 char* flodl_loop_rows_idle(const FlodlTensor* done, int count,

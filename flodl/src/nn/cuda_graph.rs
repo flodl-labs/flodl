@@ -806,6 +806,19 @@ mod tests {
             "frozen rows make the extra passes harmless"
         );
 
+        // The compacting form changes shapes per pass: it refuses a capture.
+        let compact = FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .compact()
+            .until_mask(|s, _| s.data().max_dim(-1, false)?.gt_scalar(10.0), 8)
+            .build()
+            .unwrap();
+        let err = match gpu_graph_capture(1, None, || compact.forward(&x).map(|_| ())) {
+            Ok(_) => panic!("a compacting loop must not be captured"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("compacting mask loop"), "{err}");
+
         // New data in the same buffer: the replay decides again, per row,
         // with no host code. 2 crosses 10 after 3 passes, 100 after 1.
         input

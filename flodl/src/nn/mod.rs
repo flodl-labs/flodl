@@ -127,7 +127,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::autograd::Variable;
-use crate::tensor::Result;
+use crate::tensor::{Result, Tensor};
 
 /// The core module trait: forward pass + parameter access.
 ///
@@ -417,6 +417,7 @@ pub struct LoopStep<'a> {
     named: Option<&'a mut HashMap<String, Variable>>,
     refs: Option<&'a HashMap<String, Variable>>,
     latest: Option<&'a HashMap<String, Variable>>,
+    rows: Option<&'a Tensor>,
     index: usize,
     stopped: bool,
 }
@@ -431,6 +432,7 @@ impl<'a> LoopStep<'a> {
             named: None,
             refs: None,
             latest: None,
+            rows: None,
             index: 0,
             stopped: false,
         }
@@ -448,6 +450,7 @@ impl<'a> LoopStep<'a> {
             named: Some(named),
             refs: Some(refs),
             latest: Some(latest),
+            rows: None,
             index,
             stopped: false,
         }
@@ -463,6 +466,7 @@ impl<'a> LoopStep<'a> {
             named: None,
             refs: Some(refs),
             latest: Some(latest),
+            rows: None,
             index,
             stopped: false,
         }
@@ -483,6 +487,12 @@ impl<'a> LoopStep<'a> {
             .unwrap_or_default()
     }
 
+    /// Set the batch rows this pass runs on, for a compacting loop.
+    pub(crate) fn on_rows(mut self, rows: Option<&'a Tensor>) -> Self {
+        self.rows = rows;
+        self
+    }
+
     /// Whether the body asked to leave the loop on this pass.
     pub(crate) fn stopped(&self) -> bool {
         self.stopped
@@ -493,6 +503,18 @@ impl<'a> LoopStep<'a> {
     /// after it sees the index of the pass that just ran.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// The batch rows this pass runs on, in a compacting mask loop
+    /// ([`compact`](crate::graph::LoopBuilder::compact)): an index tensor
+    /// into dimension 0 of the batch, one entry per row of the state the
+    /// body receives. `None` when the pass runs on every row, which is
+    /// always the case outside a compacting loop.
+    ///
+    /// Use it to select the matching rows of something the loop does not
+    /// compact for you, such as a per-row tensor the closure captured.
+    pub fn active_rows(&self) -> Option<&'a Tensor> {
+        self.rows
     }
 
     /// A tagged value wired into the loop with `.using(&["name"])`. An

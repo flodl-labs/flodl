@@ -124,11 +124,50 @@ pub(crate) struct LoopCtl {
 pub struct LoopBuilder {
     fb: FlowBuilder,
     body: Box<dyn Module>,
+    compact: bool,
 }
 
 impl LoopBuilder {
     pub(super) fn new(fb: FlowBuilder, body: Box<dyn Module>) -> Self {
-        LoopBuilder { fb, body }
+        LoopBuilder {
+            fb,
+            body,
+            compact: false,
+        }
+    }
+
+    /// Run each pass of a mask loop on the rows that are not done yet,
+    /// instead of running every row and discarding the finished ones.
+    ///
+    /// ```ignore
+    /// .loop_body(refine)
+    /// .compact()
+    /// .until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
+    /// ```
+    ///
+    /// The results are the same as without it. What changes is the work:
+    /// a pass costs what its active rows cost, plus a gather and a scatter.
+    /// That pays on a body heavy enough for rows to matter (tens of
+    /// percent when a third of the rows finish early) and loses on a small
+    /// one, where the two extra kernels outweigh the rows saved. Measure.
+    ///
+    /// The body and the mask closure see the active rows only:
+    ///
+    /// - the state they receive has one row per active row, and the mask
+    ///   returns one entry per active row;
+    /// - a tagged value wired in with `.using()` is narrowed to the same
+    ///   rows when its first dimension is the batch;
+    /// - a published value has one row per active row of its pass;
+    /// - anything else per row, such as a tensor the closure captured, is
+    ///   narrowed by hand with
+    ///   [`LoopStep::active_rows`](crate::nn::LoopStep::active_rows);
+    /// - a body that mixes rows (batch statistics) mixes the active ones.
+    ///
+    /// It applies to a mask condition only, and cannot be recorded in a
+    /// captured CUDA graph, whose shapes are fixed: both are errors.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     /// Fixed iteration count: repeat body N times.
@@ -275,6 +314,12 @@ impl LoopBuilder {
             fb.fail(too_few);
             return fb;
         }
+        if self.compact && !matches!(cond, Some(Cond::Mask(_))) {
+            fb.fail(
+                "compact() applies to a mask condition (until_mask, while_mask, do_while_mask)",
+            );
+            return fb;
+        }
 
         let body: Rc<dyn Module> = Rc::from(self.body);
         let parts = LoopParts {
@@ -302,6 +347,7 @@ impl LoopBuilder {
             body: body.clone(),
             check,
             cond,
+            compact: self.compact,
             parts: parts.clone(),
         });
         let composite: Rc<dyn Module> = Rc::new(LoopComposite {
@@ -403,10 +449,11 @@ fn dispatch_iteration(
     refs: &HashMap<String, Variable>,
     latest: &mut HashMap<String, Variable>,
     index: usize,
+    rows: Option<&Tensor>,
 ) -> Result<(Variable, bool)> {
     if let Some(lb) = run.body.as_loop_body() {
         let mut step_named: HashMap<String, Variable> = HashMap::new();
-        let mut it = LoopStep::for_body(index, refs, latest, &mut step_named);
+        let mut it = LoopStep::for_body(index, refs, latest, &mut step_named).on_rows(rows);
         let next = lb.step(state, refs, &mut it)?;
         let stopped = it.stopped();
         // Drain per-step emits into the shared loop-level store
@@ -436,6 +483,8 @@ struct LoopRun {
     body: Rc<dyn Module>,
     check: Check,
     cond: Option<Cond>,
+    /// A mask loop that runs its body on the active rows only.
+    compact: bool,
     parts: LoopParts,
 }
 
@@ -462,6 +511,13 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
         // replay is refused once the budget differs.
         use crate::nn::cuda_graph::{CapturePhase, capture_phase, note_host_value};
         if capture_phase() != CapturePhase::Outside {
+            if run.compact {
+                return Err(crate::tensor::TensorError::new(
+                    "a compacting mask loop cannot be captured in a CUDA graph: the rows it \
+                     runs change from pass to pass, and a captured graph has fixed shapes. \
+                     Drop .compact() inside the capture",
+                ));
+            }
             if matches!(run.cond, Some(Cond::Closure(_) | Cond::Module(_))) {
                 return Err(crate::tensor::TensorError::new(
                     "a conditional loop cannot be captured in a CUDA graph: its condition is \
@@ -473,7 +529,11 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
             note_host_value("a loop's iteration budget", &run.parts.ctl.budget);
         }
         if let Some(Cond::Mask(mask)) = &run.cond {
-            return run_masked(&run, mask, inputs);
+            return if run.compact {
+                run_compact(&run, mask, inputs)
+            } else {
+                run_masked(&run, mask, inputs)
+            };
         }
         let mut state = inputs[0].clone();
         let refs = extract_refs(&run.parts.ports.borrow(), inputs);
@@ -491,8 +551,8 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
             {
                 break;
             }
-            let (next, stopped) =
-                dispatch_iteration(&run, &state, &refs, &mut latest, i).map_err(|e| {
+            let (next, stopped) = dispatch_iteration(&run, &state, &refs, &mut latest, i, None)
+                .map_err(|e| {
                     crate::tensor::TensorError::new(&format!("loop iteration {}: {}", i, e))
                 })?;
             state = next;
@@ -572,8 +632,8 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
         if before && decide(&state, &latest, &mut done, i)? {
             break;
         }
-        let (next, stopped) =
-            dispatch_iteration(run, &state, &refs, &mut latest, i).map_err(|e| {
+        let (next, stopped) = dispatch_iteration(run, &state, &refs, &mut latest, i, None)
+            .map_err(|e| {
                 crate::tensor::TensorError::new(&format!("loop iteration {}: {}", i, e))
             })?;
         state = match &done {
@@ -597,7 +657,127 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
         ran,
         rows,
         device: state.device(),
-        applied,
+        passes: RowPasses::Frozen(applied),
+    });
+    Ok(vec![state])
+}
+
+/// A mask loop that runs its body on the rows not done yet. Same results
+/// as [`run_masked`]; a pass costs what its active rows cost, plus a gather
+/// and a scatter.
+fn run_compact(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<Variable>> {
+    let mut state = inputs[0].clone();
+    let refs = extract_refs(&run.parts.ports.borrow(), inputs);
+    run.parts.trace_buf.borrow_mut().clear();
+    run.parts.named_buf.borrow_mut().clear();
+    run.body.reset();
+    let mut latest: HashMap<String, Variable> = HashMap::new();
+    let budget = run.parts.ctl.budget.get();
+    let Some(&rows) = state.shape().first() else {
+        return Err(crate::tensor::TensorError::new(
+            "a mask condition needs a state with a batch dimension: one mask entry per row \
+             of dimension 0",
+        ));
+    };
+    let before = matches!(run.check, Check::Before);
+    // The mask value that keeps a row going: true for while and do_while,
+    // false for until.
+    let keep_on = !matches!(run.check, Check::After { ends_on: true });
+
+    // The batch rows still running (`None`: all of them), and the rows
+    // each pass ran on, from which a row's pass count is read on demand.
+    let mut idx: Option<Tensor> = None;
+    let mut passes: Vec<Option<Tensor>> = Vec::new();
+    let mut ran = 0;
+    // The state and the batch-first tagged values, narrowed to `idx`.
+    let narrow = |v: &Variable, idx: &Option<Tensor>| -> Result<Variable> {
+        match idx {
+            Some(ix) => v.index_select(0, ix),
+            None => Ok(v.clone()),
+        }
+    };
+    let narrow_refs = |idx: &Option<Tensor>| -> Result<HashMap<String, Variable>> {
+        if idx.is_none() {
+            return Ok(refs.clone());
+        }
+        refs.iter()
+            .map(|(name, v)| {
+                let batch_first = v.shape().first() == Some(&rows);
+                let v = if batch_first {
+                    narrow(v, idx)?
+                } else {
+                    v.clone()
+                };
+                Ok((name.clone(), v))
+            })
+            .collect()
+    };
+    // Ask the mask about `sub`, the active rows' state, and drop the rows
+    // that are done. False once no row is left.
+    let decide = |sub: &Variable,
+                  sub_refs: &HashMap<String, Variable>,
+                  latest: &HashMap<String, Variable>,
+                  idx: &mut Option<Tensor>,
+                  i: usize|
+     -> Result<bool> {
+        let active = idx.as_ref().map_or(rows, |ix| ix.numel());
+        let m = mask(
+            sub,
+            &LoopStep::for_cond(i, sub_refs, latest).on_rows(idx.as_ref()),
+        )?;
+        if m.numel() != active {
+            return Err(crate::tensor::TensorError::new(&format!(
+                "loop mask condition at iteration {}: returned shape {:?}, expected one \
+                 entry per active row ({} of {} rows, state shape {:?}). In a compact loop \
+                 the mask sees the active rows only: narrow a per-row tensor of your own \
+                 with it.active_rows()",
+                i,
+                m.shape(),
+                active,
+                rows,
+                sub.shape()
+            )));
+        }
+        let (next, count) = Tensor::loop_active_rows(&m, idx.as_ref(), active, keep_on)?;
+        if next.is_some() {
+            *idx = next;
+        }
+        Ok(count > 0)
+    };
+
+    for i in 0..budget {
+        if before {
+            let sub = narrow(&state, &idx)?;
+            if !decide(&sub, &narrow_refs(&idx)?, &latest, &mut idx, i)? {
+                break;
+            }
+        }
+        let sub = narrow(&state, &idx)?;
+        let sub_refs = narrow_refs(&idx)?;
+        let (next, stopped) =
+            dispatch_iteration(run, &sub, &sub_refs, &mut latest, i, idx.as_ref()).map_err(
+                |e| crate::tensor::TensorError::new(&format!("loop iteration {}: {}", i, e)),
+            )?;
+        state = match &idx {
+            Some(ix) => state.index_copy(0, ix, &next)?,
+            None => next.clone(),
+        };
+        passes.push(idx.clone());
+        ran += 1;
+        if stopped {
+            break;
+        }
+        // The check after the last pass could not change anything.
+        if !before && i + 1 < budget && !decide(&next, &sub_refs, &latest, &mut idx, i)? {
+            break;
+        }
+    }
+    run.parts.ctl.steps.set(ran);
+    *run.parts.ctl.row_steps.borrow_mut() = Some(RowSteps {
+        ran,
+        rows,
+        device: state.device(),
+        passes: RowPasses::Compact(passes),
     });
     Ok(vec![state])
 }
@@ -608,24 +788,44 @@ pub(crate) struct RowSteps {
     ran: usize,
     rows: i64,
     device: crate::tensor::Device,
-    applied: Vec<Tensor>,
+    passes: RowPasses,
+}
+
+/// What each pass of a masked loop ran on.
+enum RowPasses {
+    /// Every row, under this done mask (no entry before the first mask).
+    Frozen(Vec<Tensor>),
+    /// These batch rows only (`None`: every row).
+    Compact(Vec<Option<Tensor>>),
 }
 
 impl RowSteps {
-    /// Passes each row ran: the passes run, less those it sat out.
+    /// Passes each row ran.
     pub(crate) fn per_row(&self) -> Result<Tensor> {
-        let total = Tensor::full(
-            &[self.rows],
-            self.ran as f64,
-            crate::tensor::TensorOptions {
-                dtype: crate::tensor::DType::Float32,
-                device: self.device,
-            },
-        )?;
-        if self.applied.is_empty() {
-            return Ok(total);
+        let opts = crate::tensor::TensorOptions {
+            dtype: crate::tensor::DType::Float32,
+            device: self.device,
+        };
+        match &self.passes {
+            // The passes run, less those the row sat out.
+            RowPasses::Frozen(applied) => {
+                let total = Tensor::full(&[self.rows], self.ran as f64, opts)?;
+                if applied.is_empty() {
+                    return Ok(total);
+                }
+                total.sub(&Tensor::loop_rows_idle(applied)?)
+            }
+            // One for each pass the row was among the active ones.
+            RowPasses::Compact(passes) => {
+                let whole = passes.iter().filter(|p| p.is_none()).count();
+                let mut count = Tensor::full(&[self.rows], whole as f64, opts)?;
+                for ix in passes.iter().flatten() {
+                    let ones = Tensor::full(&[ix.numel()], 1.0, opts)?;
+                    count = count.index_add(0, ix, &ones)?;
+                }
+                Ok(count)
+            }
         }
-        total.sub(&Tensor::loop_rows_idle(&self.applied)?)
     }
 }
 

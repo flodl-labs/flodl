@@ -1277,6 +1277,19 @@ extern "C" char* flodl_index_select(FlodlTensor t, int dim, FlodlTensor index,
     }
 }
 
+extern "C" char* flodl_index_copy(FlodlTensor t, int dim, FlodlTensor index,
+                                 FlodlTensor src, FlodlTensor* result) {
+    try {
+        // Out-of-place: returns t with the slices at `index` replaced by src.
+        *result = wrap(unwrap(t).index_copy(dim, unwrap(index), unwrap(src)));
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 extern "C" char* flodl_index_add(FlodlTensor t, int dim, FlodlTensor index,
                                 FlodlTensor src, FlodlTensor* result) {
     try {

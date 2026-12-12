@@ -1095,6 +1095,34 @@ impl Tensor {
         Ok((Tensor::from_raw(handle), all_done != 0))
     }
 
+    /// The rows of a compacting masked loop that go on. `mask` has one
+    /// entry per row still running, whose batch indices are `idx` (`None`:
+    /// every row). A row goes on when its entry's truth equals `keep_on`.
+    /// Returns the surviving indices (`None` when every row of the batch
+    /// survives) and their count, read on the host.
+    pub(crate) fn loop_active_rows(
+        mask: &Tensor,
+        idx: Option<&Tensor>,
+        active: i64,
+        keep_on: bool,
+    ) -> Result<(Option<Tensor>, i64)> {
+        let mut handle: FlodlTensor = ptr::null_mut();
+        let mut count = 0i64;
+        let err = unsafe {
+            ffi::flodl_loop_active_rows(
+                mask.handle,
+                idx.map_or(ptr::null_mut(), |i| i.handle),
+                active,
+                keep_on as i32,
+                &mut handle,
+                &mut count,
+            )
+        };
+        check_err(err)?;
+        let out = (!handle.is_null()).then(|| Tensor::from_raw(handle));
+        Ok((out, count))
+    }
+
     /// For each row, in how many of these done masks it is set, as float32.
     pub(crate) fn loop_rows_idle(done: &[Tensor]) -> Result<Tensor> {
         let handles: Vec<FlodlTensor> = done.iter().map(|t| t.handle).collect();

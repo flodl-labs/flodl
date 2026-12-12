@@ -774,6 +774,12 @@ impl Tensor {
         ffi_call!(flodl_index_select, self.handle, dim, index.handle)
     }
 
+    /// Replace the slices of self at `index` along `dim` with the slices of
+    /// `src`, in order. Out of place: self is unchanged.
+    pub fn index_copy(&self, dim: i32, index: &Tensor, src: &Tensor) -> Result<Tensor> {
+        ffi_call!(flodl_index_copy, self.handle, dim, index.handle, src.handle)
+    }
+
     /// Scatter-add src into self along dim at positions given by index.
     pub fn index_add(&self, dim: i32, index: &Tensor, src: &Tensor) -> Result<Tensor> {
         ffi_call!(flodl_index_add, self.handle, dim, index.handle, src.handle)
