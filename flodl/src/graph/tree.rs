@@ -325,6 +325,13 @@ impl Graph {
         graph.loop_steps(&tag)
     }
 
+    /// [`Self::loop_steps_per_sample`] for a loop in a nested graph, by
+    /// label path.
+    pub fn loop_steps_per_sample_at(&self, path: &str) -> Result<crate::tensor::Tensor> {
+        let (graph, tag) = self.resolve_tag(path, "loop_steps_per_sample_at")?;
+        graph.loop_steps_per_sample(&tag)
+    }
+
     fn resolve_tag(&self, path: &str, what: &str) -> Result<(&Graph, String)> {
         match self.resolve(path)? {
             ResolvedPath::Subgraph(_) => Err(TensorError::new(&format!(

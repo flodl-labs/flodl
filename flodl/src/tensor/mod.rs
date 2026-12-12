@@ -1065,6 +1065,42 @@ impl Tensor {
         unsafe { ffi::flodl_autograd_node_count(self.handle) }
     }
 
+    /// One per-row decision of a masked loop. `mask` has `rows` entries,
+    /// non-zero for true; a row is done when its entry equals `ends_on` and
+    /// stays done (`done` is the previous result). Returns the new done
+    /// mask and, when `read_all` asks for the host read, whether every row
+    /// is done. The mask returned is boolean on the device: it is meant
+    /// for [`Tensor::where_cond`] and [`Tensor::loop_rows_idle`] only.
+    pub(crate) fn loop_rows_done(
+        mask: &Tensor,
+        done: Option<&Tensor>,
+        rows: i64,
+        ends_on: bool,
+        read_all: bool,
+    ) -> Result<(Tensor, bool)> {
+        let mut handle: FlodlTensor = ptr::null_mut();
+        let mut all_done = 0i32;
+        let err = unsafe {
+            ffi::flodl_loop_rows_done(
+                mask.handle,
+                done.map_or(ptr::null_mut(), |d| d.handle),
+                rows,
+                ends_on as i32,
+                read_all as i32,
+                &mut handle,
+                &mut all_done,
+            )
+        };
+        check_err(err)?;
+        Ok((Tensor::from_raw(handle), all_done != 0))
+    }
+
+    /// For each row, in how many of these done masks it is set, as float32.
+    pub(crate) fn loop_rows_idle(done: &[Tensor]) -> Result<Tensor> {
+        let handles: Vec<FlodlTensor> = done.iter().map(|t| t.handle).collect();
+        ffi_call!(flodl_loop_rows_idle, handles.as_ptr(), handles.len() as i32)
+    }
+
     /// The trainable leaves that `roots` depend on and that are not among
     /// `known`: how many, and the shape of the first one found.
     ///

@@ -1572,6 +1572,23 @@ unsafe extern "C" {
         first_ndim: *mut i32,
     ) -> *mut c_char;
 
+    // --- Masked loops ---
+
+    pub fn flodl_loop_rows_done(
+        mask: FlodlTensor,
+        done: FlodlTensor,
+        rows: i64,
+        ends_on: i32,
+        read_all: i32,
+        done_out: *mut FlodlTensor,
+        all_done: *mut i32,
+    ) -> *mut c_char;
+    pub fn flodl_loop_rows_idle(
+        done: *const FlodlTensor,
+        count: i32,
+        result: *mut FlodlTensor,
+    ) -> *mut c_char;
+
     // --- Fused loss functions ---
 
     pub fn flodl_mse_loss(
