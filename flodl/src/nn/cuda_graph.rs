@@ -45,12 +45,14 @@
 //! }
 //! ```
 
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 
 use flodl_sys as ffi;
 
-use crate::tensor::{Result, check_err};
+use crate::tensor::{Result, TensorError, check_err};
 
 /// Where the current thread stands relative to a graph capture.
 ///
@@ -96,6 +98,34 @@ impl Drop for PhaseGuard {
     }
 }
 
+/// A host number a captured run depended on: a replay runs the recorded
+/// kernels and no host code, so it cannot follow a later change to it.
+struct HostValue {
+    what: &'static str,
+    cell: Rc<Cell<usize>>,
+    at_capture: usize,
+}
+
+thread_local! {
+    static CAPTURED_HOST: RefCell<Vec<HostValue>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Called by code whose kernels depend on a host number that can change
+/// later (a loop's iteration budget). While a capture records, the number
+/// is noted, and [`GpuGraph::replay`] refuses to run once it differs.
+/// A no-op outside a capture.
+pub(crate) fn note_host_value(what: &'static str, cell: &Rc<Cell<usize>>) {
+    if capture_phase() == CapturePhase::Capturing {
+        CAPTURED_HOST.with(|h| {
+            h.borrow_mut().push(HostValue {
+                what,
+                cell: cell.clone(),
+                at_capture: cell.get(),
+            })
+        });
+    }
+}
+
 /// Memory pool identifier for sharing allocations between CUDA graphs.
 ///
 /// When multiple graphs share a pool, they can reuse each other's memory
@@ -129,6 +159,8 @@ pub enum CaptureMode {
 /// / `capture_end()`.
 pub struct GpuGraph {
     ptr: *mut c_void,
+    /// Host numbers the captured run depended on, checked by `replay`.
+    host: Vec<HostValue>,
 }
 
 impl GpuGraph {
@@ -137,7 +169,10 @@ impl GpuGraph {
         let mut ptr: *mut c_void = ptr::null_mut();
         let err = unsafe { ffi::flodl_gpu_graph_new(&mut ptr) };
         check_err(err)?;
-        Ok(GpuGraph { ptr })
+        Ok(GpuGraph {
+            ptr,
+            host: Vec::new(),
+        })
     }
 
     /// Begin capturing GPU operations into this graph.
@@ -148,6 +183,7 @@ impl GpuGraph {
         let (hi, lo) = pool.map_or((0, 0), |p| (p.hi, p.lo));
         let err = unsafe { ffi::flodl_gpu_graph_capture_begin(self.ptr, hi, lo, mode as i32) };
         check_err(err)?;
+        CAPTURED_HOST.with(|h| h.borrow_mut().clear());
         CAPTURE_PHASE.with(|p| p.set(CapturePhase::Capturing));
         Ok(())
     }
@@ -155,19 +191,37 @@ impl GpuGraph {
     /// End capture and finalize the graph.
     pub fn capture_end(&mut self) -> Result<()> {
         CAPTURE_PHASE.with(|p| p.set(CapturePhase::Outside));
+        self.host = CAPTURED_HOST.with(|h| std::mem::take(&mut *h.borrow_mut()));
         let err = unsafe { ffi::flodl_gpu_graph_capture_end(self.ptr) };
         check_err(err)
     }
 
     /// Replay the captured graph. All kernels are launched with a single
     /// CUDA API call, eliminating per-kernel dispatch overhead.
+    ///
+    /// A replay runs no host code, so it cannot follow a host number that
+    /// changed since the capture. Where flodl knows of one (a loop's
+    /// iteration budget, set with `Graph::set_loop_iterations`), the replay
+    /// is refused: capture again, or set the number back.
     pub fn replay(&self) -> Result<()> {
+        for v in &self.host {
+            let now = v.cell.get();
+            if now != v.at_capture {
+                return Err(TensorError::new(&format!(
+                    "CUDA graph replay: {} was {} when this graph was captured and is {} \
+                     now. A replay runs the recorded kernels and cannot follow the \
+                     change: capture again",
+                    v.what, v.at_capture, now
+                )));
+            }
+        }
         let err = unsafe { ffi::flodl_gpu_graph_replay(self.ptr) };
         check_err(err)
     }
 
     /// Reset the graph, allowing recapture.
     pub fn reset(&mut self) -> Result<()> {
+        self.host.clear();
         let err = unsafe { ffi::flodl_gpu_graph_reset(self.ptr) };
         check_err(err)
     }
@@ -605,6 +659,101 @@ mod tests {
             buf.iter().all(|&v| (v - 3.0).abs() < 1e-5),
             "after recapture, c should be 3.0, got {:?}",
             &buf[..4]
+        );
+    }
+
+    struct Doubler;
+    impl crate::nn::Module for Doubler {
+        fn forward(&self, x: &crate::autograd::Variable) -> Result<crate::autograd::Variable> {
+            x.add(x)
+        }
+    }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn a_replay_refuses_a_loop_depth_changed_since_capture() {
+        use crate::autograd::Variable;
+        use crate::graph::FlowBuilder;
+        use crate::nn::{Identity, Module};
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let opts = test_opts();
+        let x = Variable::new(Tensor::ones(&[1, 4], opts).unwrap(), false);
+        let out = Tensor::zeros(&[1, 4], opts).unwrap();
+        let read = |t: &Tensor| {
+            crate::tensor::gpu_synchronize(0);
+            t.to_f32_vec().unwrap()[0]
+        };
+
+        let net = FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .for_n(3)
+            .tag("l")
+            .build()
+            .unwrap();
+        let mut graph = gpu_graph_capture(1, None, || {
+            out.copy_(&net.forward(&x)?.data(), false)?;
+            Ok(())
+        })
+        .unwrap();
+        graph.replay().unwrap();
+        assert_eq!(read(&out), 8.0, "three doublings, as captured");
+
+        // The recorded kernels are three passes whatever the budget says
+        // now, so the replay is refused, not run stale.
+        net.set_loop_iterations("l", 5).unwrap();
+        let err = graph.replay().unwrap_err().to_string();
+        assert!(err.contains("iteration budget"), "{err}");
+        assert!(err.contains("was 3") && err.contains("is 5"), "{err}");
+
+        // Setting it back makes the capture valid again.
+        net.set_loop_iterations("l", 3).unwrap();
+        out.zero_().unwrap();
+        graph.replay().unwrap();
+        assert_eq!(read(&out), 8.0);
+
+        // A recapture at the new depth replays at the new depth.
+        net.set_loop_iterations("l", 5).unwrap();
+        graph.reset().unwrap();
+        graph.capture_begin(None, CaptureMode::default()).unwrap();
+        out.copy_(&net.forward(&x).unwrap().data(), false).unwrap();
+        graph.capture_end().unwrap();
+        out.zero_().unwrap();
+        graph.replay().unwrap();
+        assert_eq!(read(&out), 32.0, "five doublings after the recapture");
+    }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn a_conditional_loop_refuses_a_capture() {
+        use crate::autograd::Variable;
+        use crate::graph::FlowBuilder;
+        use crate::nn::{Identity, Module};
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let x = Variable::new(Tensor::ones(&[1, 4], test_opts()).unwrap(), false);
+        let net = FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .while_cond(|s, _| Ok(s.max()?.item()? < 10.0), 20)
+            .build()
+            .unwrap();
+        // Refused in the warmup run, before any stream is capturing.
+        let err = match gpu_graph_capture(1, None, || net.forward(&x).map(|_| ())) {
+            Ok(_) => panic!("a conditional loop must not be captured"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("conditional loop") && err.contains("for_n"),
+            "{err}"
+        );
+        // Outside a capture it runs as usual.
+        assert_eq!(
+            net.forward(&x).unwrap().data().to_f32_vec().unwrap()[0],
+            16.0
         );
     }
 }

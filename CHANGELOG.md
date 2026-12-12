@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **A loop's depth is changed by tag, and read back.** `graph.set_loop_iterations("refine", 8)` sets how many passes the loop tagged `refine` may run from the next forward on, with the weights untouched: a loop trained at one depth is evaluated at another, or the depth is drawn per step. `loop_iterations` reads the budget and `loop_steps` the passes the last forward ran, which for a conditional loop is its realised depth. Each has an `_at(path)` form for a loop in a nested graph.
+- **A loop's depth is changed by tag, and read back.** `graph.set_loop_iterations("refine", 8)` sets how many passes the loop tagged `refine` may run from the next forward on, with the weights untouched: a loop trained at one depth is evaluated at another, or the depth is drawn per step. `loop_iterations` reads the budget and `loop_steps` the passes the last forward ran, which for a conditional loop is its realised depth. Each has an `_at(path)` form for a loop in a nested graph. A CUDA graph captured around the loop refuses to replay once its depth changed, where it would otherwise run the old depth silently, and a conditional loop refuses a capture with an error that says why.
 - **A loop body can leave its loop, and knows which pass it is on.** `return it.stop(h)` in `LoopBody::step` ends any loop, `for_n` included, with `h` as its output. `it.index()` is the pass number, `it.tagged("name")` a value wired with `.using()`, and `it.published("name")` the latest value published under a name.
 - **`do_while_cond`**, the loop that checks after each pass and goes on while the condition is true.
 

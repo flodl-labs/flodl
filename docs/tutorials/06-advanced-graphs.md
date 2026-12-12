@@ -219,8 +219,13 @@ g.loop_steps("refine")?;               // passes the last forward ran
 A loop trained at one depth can be evaluated at another, or the depth
 drawn per training step. `loop_steps` is the realised depth of a
 conditional loop. The `_at` forms (`set_loop_iterations_at("encoder.refine", 8)`)
-reach a loop in a nested graph. A forward replayed from a captured CUDA
-graph keeps the depth it was captured at.
+reach a loop in a nested graph.
+
+Inside a captured CUDA graph only `for_n` can be recorded: a condition
+is read on the host at every pass, and a replay runs no host code, so a
+conditional loop refuses the capture. The capture records the depth the
+loop had, and a replay is refused once `set_loop_iterations` changed it:
+capture again.
 
 ### Loops with Using - external references
 

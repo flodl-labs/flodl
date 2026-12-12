@@ -379,6 +379,21 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
     // happen at call time, not build time. The budget is read per call too:
     // `Graph::set_loop_iterations` changes it between forwards.
     Box::new(move |inputs: &[Variable]| {
+        // A replayed CUDA graph runs the recorded kernels and no host code.
+        // A condition is host code deciding each pass, so it cannot be
+        // recorded; a fixed count can, and the capture notes it so a
+        // replay is refused once the budget differs.
+        use crate::nn::cuda_graph::{CapturePhase, capture_phase, note_host_value};
+        if capture_phase() != CapturePhase::Outside {
+            if run.cond.is_some() {
+                return Err(crate::tensor::TensorError::new(
+                    "a conditional loop cannot be captured in a CUDA graph: its condition is \
+                     read on the host at every pass, and a replay runs no host code. Use \
+                     for_n inside the capture",
+                ));
+            }
+            note_host_value("a loop's iteration budget", &run.parts.ctl.budget);
+        }
         let mut state = inputs[0].clone();
         let refs = extract_refs(&run.parts.ports.borrow(), inputs);
         run.parts.trace_buf.borrow_mut().clear();

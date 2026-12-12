@@ -537,8 +537,9 @@ impl Graph {
     /// net.set_loop_iterations("refine", 8)?;
     /// ```
     ///
-    /// A forward replayed from a captured CUDA graph keeps the depth it was
-    /// captured at: capture again after changing it.
+    /// A CUDA graph captured around this loop recorded the depth it had
+    /// then: its replay is refused once the budget differs, so capture
+    /// again after changing it.
     pub fn set_loop_iterations(&self, tag: &str, n: usize) -> Result<()> {
         let ctl = self.loop_ctl(tag)?;
         if n < 1 {
