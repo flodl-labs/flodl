@@ -997,7 +997,7 @@ fn a_module_condition_is_true_when_positive() {
 }
 
 /// Multiplies the state by a constant.
-struct ScaleBy(f64);
+pub(super) struct ScaleBy(pub f64);
 impl Module for ScaleBy {
     fn forward(&self, input: &Variable) -> Result<Variable> {
         input.mul_scalar(self.0)

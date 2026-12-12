@@ -24,6 +24,7 @@ mod loops;
 mod map_and_inputs;
 mod misc;
 mod observation;
+mod tutorial_loops;
 
 pub(super) fn from_f32(data: &[f32], shape: &[i64]) -> Tensor {
     Tensor::from_f32(data, shape, crate::tensor::test_device()).unwrap()

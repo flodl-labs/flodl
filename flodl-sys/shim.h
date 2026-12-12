@@ -819,6 +819,23 @@ char* flodl_autograd_unknown_leaves(
     const FlodlTensor* known, int n_known,
     int64_t* count, int64_t* first_shape, int* first_ndim);
 
+// --- Masked loops ---
+
+// One per-row decision of a loop whose condition is a mask, as one call.
+// `mask` holds `rows` entries (any dtype, non-zero is true). A row is done
+// when its entry is true (`ends_on` != 0) or false (`ends_on` == 0), and
+// stays done: `done` is the previous result, or null on the first check.
+// `done_out` is a boolean tensor, usable as the condition of flodl_where
+// with no cast. With `read_all`, `all_done` is read back to the host;
+// without it no host read happens (a capturing stream forbids one).
+char* flodl_loop_rows_done(FlodlTensor mask, FlodlTensor done, int64_t rows,
+                           int ends_on, int read_all, FlodlTensor* done_out,
+                           int* all_done);
+
+// How many of `count` boolean masks each row is set in, as float32.
+char* flodl_loop_rows_idle(const FlodlTensor* done, int count,
+                           FlodlTensor* result);
+
 // --- Fused loss functions ---
 // reduction: 0=None, 1=Mean, 2=Sum (matches at::Reduction)
 

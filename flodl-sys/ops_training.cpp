@@ -1404,6 +1404,40 @@ extern "C" char* flodl_autograd_unknown_leaves(
     }
 }
 
+// --- Masked loops ---
+
+extern "C" char* flodl_loop_rows_done(FlodlTensor mask, FlodlTensor done,
+                                      int64_t rows, int ends_on, int read_all,
+                                      FlodlTensor* done_out, int* all_done) {
+    try {
+        auto m = unwrap(mask).reshape({rows});
+        auto now = ends_on ? (m != 0) : (m == 0);
+        auto d = done ? torch::logical_or(unwrap(done), now) : now;
+        *all_done = read_all ? (d.all().item<bool>() ? 1 : 0) : 0;
+        *done_out = wrap(std::move(d));
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
+extern "C" char* flodl_loop_rows_idle(const FlodlTensor* done, int count,
+                                      FlodlTensor* result) {
+    try {
+        std::vector<at::Tensor> masks;
+        masks.reserve(count);
+        for (int i = 0; i < count; i++) masks.push_back(unwrap(done[i]));
+        *result = wrap(torch::stack(masks, 0).sum(0, false, torch::kFloat32));
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
+    }
+}
+
 // --- Fused loss functions ---
 
 extern "C" char* flodl_mse_loss(FlodlTensor pred, FlodlTensor target,

@@ -569,15 +569,12 @@ impl Graph {
     /// loop with a mask condition (`until_mask` and its siblings) decides
     /// per row: any other loop is an error, as is asking before a forward.
     pub fn loop_steps_per_sample(&self, tag: &str) -> Result<crate::tensor::Tensor> {
-        self.loop_ctl(tag)?
-            .row_steps
-            .borrow()
-            .clone()
-            .ok_or_else(|| {
-                TensorError::new(&format!(
-                    "loop_steps_per_sample({tag:?}): no per-row count. The loop needs a mask \
+        match self.loop_ctl(tag)?.row_steps.borrow().as_ref() {
+            Some(rows) => rows.per_row(),
+            None => Err(TensorError::new(&format!(
+                "loop_steps_per_sample({tag:?}): no per-row count. The loop needs a mask \
                  condition (until_mask, while_mask, do_while_mask) and one forward"
-                ))
-            })
+            ))),
+        }
     }
 }

@@ -199,11 +199,11 @@ So `while (this < that)` is written as it reads:
 .using(&["limit"])
 ```
 
-Three things hold for every conditional loop:
+Three things hold for these `bool` conditions:
 
-- **The decision is for the whole batch.** A loop advances one state
-  tensor for all samples together. Per-sample halting is done in the
-  body, by freezing finished rows with a mask.
+- **The decision is for the whole batch.** One answer ends the loop for
+  every sample. To let each sample stop on its own pass, use a mask
+  condition, next.
 - **Reading a tensor into a `bool` is a host readback**, one GPU sync
   per check. `for_n` has none.
 - **A closure has no parameters to train.** A learned condition is a
@@ -243,8 +243,34 @@ What a mask does not do:
   finished rows.
 - **Published values** are published for every row on every pass that ran.
 
+### What a condition costs
+
+A condition adds a fixed cost to every pass, whatever the body's size.
+Measured on an RTX 5060 Ti, per pass:
+
+| Loop | Forward | Training step |
+|------|---------|---------------|
+| `for_n` | none | none |
+| `bool` condition (`until_cond`, ...) | about 12 µs | about 15 µs |
+| mask condition (`until_mask`, ...) | about 24 µs | about 43 µs |
+
+The figures include a one-kernel condition. Against the body it is
+either everything or nothing:
+
+- A loop whose 16 passes take 4 ms or more pays under 7% for a mask, and
+  under 1% from 50 ms.
+- A loop whose 16 passes take 0.2 ms takes 0.57 ms with a mask. On a body
+  that small, a mask only pays when it saves most of the budget: 16
+  masked passes cost about as much as 51 plain ones.
+
+What a condition buys is the passes it does not run. A loop that stops at
+16 of a 64-pass budget is four times faster than one that runs the
+budget, at every size measured.
+
 A learned per-row halt is a body that publishes its halting score and a
-mask that reads it:
+mask that reads it. The mask is a hard decision with no gradient, so the
+halting head learns only from a loss on the published score (read it
+back with `graph.traces("halt")`):
 
 ```rust
 .loop_with((block, halt), |(block, halt), x, it| {
@@ -330,8 +356,10 @@ let g = FlowBuilder::from(identity).tag("image")
     .build()?;
 ```
 
-The loop body receives the tagged ref at every iteration via
-`forward_named(state, refs)`.
+The loop body receives the tagged ref at every iteration: through
+`forward_named(state, refs)` for a `NamedInputModule`, through `refs` and
+`it.tagged("image")` for a `LoopBody`, and through `it.tagged("image")`
+in a `loop_with` closure. A condition can read it the same way.
 
 ### Auto-reset before loop iteration
 

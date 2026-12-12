@@ -97,7 +97,7 @@ pub(crate) struct LoopCtl {
     pub budget: Rc<Cell<usize>>,
     pub steps: Rc<Cell<usize>>,
     /// Passes each row ran in the last forward, for a mask condition.
-    pub row_steps: Rc<RefCell<Option<Tensor>>>,
+    pub row_steps: Rc<RefCell<Option<RowSteps>>>,
 }
 
 /// Builder for loop constructs. Created by [`FlowBuilder::loop_body`].
@@ -241,8 +241,15 @@ impl LoopBuilder {
     ///   condition cannot: the replay runs the full budget and gives the
     ///   same values, because finished rows are frozen.
     ///
+    /// - It costs a few small kernels and one host read per pass (about
+    ///   25 µs forward on a recent GPU), which is nothing against a body of
+    ///   a millisecond and most of the time against one of ten
+    ///   microseconds. What it buys is the passes it does not run.
+    ///
     /// A learned per-row halt is a body that publishes its halting score
     /// and a mask that reads it: `|_, it| it.published("halt")...gt_scalar(0.0)`.
+    /// The mask is a hard decision with no gradient: the halting head
+    /// learns from a loss on the published score.
     pub fn until_mask<F>(self, cond: F, max_iter: usize) -> FlowBuilder
     where
         F: Fn(&Variable, &LoopStep<'_>) -> Result<Tensor> + 'static,
@@ -533,15 +540,18 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
     let before = matches!(run.check, Check::Before);
     let ends_on = matches!(run.check, Check::After { ends_on: true });
 
-    // Rows that are done (1.0), and the passes each row sat out.
+    // Rows that are done, and the mask each pass ran under: a row's pass
+    // count is read from those on demand, at no cost per pass.
     let mut done: Option<Tensor> = None;
-    let mut idle: Option<Tensor> = None;
+    let mut applied: Vec<Tensor> = Vec::new();
     let mut ran = 0;
-    let rows_done = |state: &Variable,
-                     latest: &HashMap<String, Variable>,
-                     done: Option<Tensor>,
-                     i: usize|
-     -> Result<Tensor> {
+    let mut broadcast = vec![1i64; shape.len()];
+    broadcast[0] = rows;
+    let decide = |state: &Variable,
+                  latest: &HashMap<String, Variable>,
+                  done: &mut Option<Tensor>,
+                  i: usize|
+     -> Result<bool> {
         let m = mask(state, &LoopStep::for_cond(i, &refs, latest))?;
         if m.numel() != rows {
             return Err(crate::tensor::TensorError::new(&format!(
@@ -553,27 +563,14 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
                 state.shape()
             )));
         }
-        let m = m.reshape(&[rows])?;
-        let now = if ends_on {
-            m.ne_scalar(0.0)?
-        } else {
-            m.eq_scalar(0.0)?
-        };
-        match done {
-            Some(d) => d.maximum(&now),
-            None => Ok(now),
-        }
+        let (d, all) = Tensor::loop_rows_done(&m, done.as_ref(), rows, ends_on, may_exit)?;
+        *done = Some(d);
+        Ok(all)
     };
-    let all_done = |done: &Tensor| -> Result<bool> { Ok(done.min()?.item()? > 0.5) };
 
     for i in 0..budget {
-        if before {
-            let d = rows_done(&state, &latest, done.take(), i)?;
-            let finished = may_exit && all_done(&d)?;
-            done = Some(d);
-            if finished {
-                break;
-            }
+        if before && decide(&state, &latest, &mut done, i)? {
+            break;
         }
         let (next, stopped) =
             dispatch_iteration(run, &state, &refs, &mut latest, i).map_err(|e| {
@@ -581,12 +578,7 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
             })?;
         state = match &done {
             Some(d) => {
-                let mut broadcast = vec![1i64; shape.len()];
-                broadcast[0] = rows;
-                idle = Some(match idle.take() {
-                    Some(sat_out) => sat_out.add(d)?,
-                    None => d.clone(),
-                });
+                applied.push(d.clone());
                 Variable::where_cond(&d.reshape(&broadcast)?, &state, &next)?
             }
             None => next,
@@ -596,30 +588,45 @@ fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<V
             break;
         }
         // The check after the last pass could not change anything.
-        if !before && i + 1 < budget {
-            let d = rows_done(&state, &latest, done.take(), i)?;
-            let finished = may_exit && all_done(&d)?;
-            done = Some(d);
-            if finished {
-                break;
-            }
+        if !before && i + 1 < budget && decide(&state, &latest, &mut done, i)? {
+            break;
         }
     }
     run.parts.ctl.steps.set(ran);
-    let total = Tensor::full(
-        &[rows],
-        ran as f64,
-        crate::tensor::TensorOptions {
-            dtype: crate::tensor::DType::Float32,
-            device: state.device(),
-        },
-    )?;
-    let per_row = match idle {
-        Some(sat_out) => total.sub(&sat_out.to_dtype(crate::tensor::DType::Float32)?)?,
-        None => total,
-    };
-    *run.parts.ctl.row_steps.borrow_mut() = Some(per_row);
+    *run.parts.ctl.row_steps.borrow_mut() = Some(RowSteps {
+        ran,
+        rows,
+        device: state.device(),
+        applied,
+    });
     Ok(vec![state])
+}
+
+/// What a masked loop's last forward left behind to count each row's
+/// passes from: the passes run, and the done mask each one ran under.
+pub(crate) struct RowSteps {
+    ran: usize,
+    rows: i64,
+    device: crate::tensor::Device,
+    applied: Vec<Tensor>,
+}
+
+impl RowSteps {
+    /// Passes each row ran: the passes run, less those it sat out.
+    pub(crate) fn per_row(&self) -> Result<Tensor> {
+        let total = Tensor::full(
+            &[self.rows],
+            self.ran as f64,
+            crate::tensor::TensorOptions {
+                dtype: crate::tensor::DType::Float32,
+                device: self.device,
+            },
+        )?;
+        if self.applied.is_empty() {
+            return Ok(total);
+        }
+        total.sub(&Tensor::loop_rows_idle(&self.applied)?)
+    }
 }
 
 /// A loop body made of a closure and the modules it uses, built by
