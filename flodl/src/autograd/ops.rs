@@ -413,6 +413,14 @@ impl Variable {
         Ok(Variable::wrap(result))
     }
 
+    /// Conditional select, element-wise: `x` where `condition` is true
+    /// (non-zero), `y` elsewhere. The condition is broadcast against both.
+    /// Gradients flow to whichever side each element was taken from.
+    pub fn where_cond(condition: &Tensor, x: &Variable, y: &Variable) -> Result<Variable> {
+        let result = Tensor::where_cond(condition, &x.data(), &y.data())?;
+        Ok(Variable::wrap(result))
+    }
+
     /// Fill elements where `mask` is true (non-zero) with `value`.
     pub fn masked_fill(&self, mask: &Tensor, value: f64) -> Result<Variable> {
         let result = self.data().masked_fill(mask, value)?;

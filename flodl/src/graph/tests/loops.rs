@@ -1252,3 +1252,171 @@ fn the_undeclared_module_check_accepts_what_is_legitimate() {
     }
     assert!(graph.forward(&x).is_err());
 }
+
+// --- Mask conditions: every row decides for itself ---
+
+fn rows(graph: &Graph, input: &[f32], cols: i64) -> Vec<f32> {
+    let n = input.len() as i64 / cols;
+    let x = Variable::new(from_f32(input, &[n, cols]), false);
+    graph.forward(&x).unwrap().data().to_f32_vec().unwrap()
+}
+
+fn row_max_over(limit: f64) -> impl Fn(&Variable, &LoopStep<'_>) -> Result<Tensor> + 'static {
+    move |x, _| x.data().max_dim(-1, false)?.gt_scalar(limit)
+}
+
+#[test]
+fn until_mask_stops_each_row_on_its_own_pass() {
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .until_mask(row_max_over(10.0), 20)
+        .tag("l")
+        .build()
+        .unwrap();
+    // Rows start at 1, 4 and 100: they cross 10 after 4, 2 and 1 passes.
+    assert_eq!(
+        rows(&graph, &[1.0, 1.0, 4.0, 2.0, 100.0, 0.0], 2),
+        vec![16.0, 16.0, 16.0, 8.0, 200.0, 0.0]
+    );
+    assert_eq!(graph.loop_steps("l").unwrap(), 4, "the slowest row");
+    let per_row = graph.loop_steps_per_sample("l").unwrap();
+    assert_eq!(per_row.to_f32_vec().unwrap(), vec![4.0, 2.0, 1.0]);
+}
+
+#[test]
+fn while_and_do_while_masks_follow_their_verbs() {
+    let below = |limit: f64| {
+        move |x: &Variable, _: &LoopStep<'_>| x.data().max_dim(-1, false)?.lt_scalar(limit)
+    };
+    // while: checked before, so the row already over the limit never runs.
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .while_mask(below(10.0), 20)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(rows(&graph, &[1.0, 4.0, 100.0], 1), vec![16.0, 16.0, 100.0]);
+    let steps = graph.loop_steps_per_sample("l").unwrap();
+    assert_eq!(steps.to_f32_vec().unwrap(), vec![4.0, 2.0, 0.0]);
+
+    // No row to run: zero passes, the state untouched.
+    assert_eq!(rows(&graph, &[50.0, 60.0], 1), vec![50.0, 60.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 0);
+
+    // do_while: checked after, so every row runs once.
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .do_while_mask(below(10.0), 20)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(rows(&graph, &[1.0, 4.0, 100.0], 1), vec![16.0, 16.0, 200.0]);
+    let steps = graph.loop_steps_per_sample("l").unwrap();
+    assert_eq!(steps.to_f32_vec().unwrap(), vec![4.0, 2.0, 1.0]);
+}
+
+#[test]
+fn a_mask_loop_gives_each_row_what_it_would_get_alone() {
+    // The property that matters: batching does not change a sample's result.
+    let build = || {
+        FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .until_mask(row_max_over(10.0), 20)
+            .build()
+            .unwrap()
+    };
+    let batch = [1.0f32, 3.0, 4.0, 0.5, 100.0, 0.0, 9.0, 9.0];
+    let together = rows(&build(), &batch, 2);
+    for (r, pair) in batch.chunks(2).enumerate() {
+        let alone = rows(&build(), pair, 2);
+        assert_eq!(alone, together[r * 2..r * 2 + 2], "row {r}");
+    }
+}
+
+#[test]
+fn a_mask_loop_ends_at_its_budget_and_follows_a_new_one() {
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .until_mask(row_max_over(1000.0), 3)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(rows(&graph, &[1.0, 400.0], 1), vec![8.0, 1600.0]);
+    let steps = graph.loop_steps_per_sample("l").unwrap();
+    assert_eq!(steps.to_f32_vec().unwrap(), vec![3.0, 2.0]);
+    graph.set_loop_iterations("l", 20).unwrap();
+    assert_eq!(rows(&graph, &[1.0, 400.0], 1), vec![1024.0, 1600.0]);
+}
+
+#[test]
+fn a_mask_loop_trains_through_the_passes_each_row_ran() {
+    // y = w^k * x with k passes per row; d(sum y)/dw = sum k * w^(k-1) * x.
+    let scale = Linear::no_bias_on_device(1, 1, crate::tensor::test_device()).unwrap();
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(scale)
+        .until_mask(row_max_over(10.0), 20)
+        .tag("l")
+        .build()
+        .unwrap();
+    let w = graph.parameters().remove(0);
+    w.variable.set_data(from_f32(&[2.0], &[1, 1]));
+    let x = Variable::new(from_f32(&[1.0, 4.0], &[2, 1]), false);
+    let y = graph.forward(&x).unwrap();
+    assert_eq!(y.data().to_f32_vec().unwrap(), vec![16.0, 16.0]);
+    y.sum().unwrap().backward().unwrap();
+    // Row 0 ran 4 passes: 4 * 2^3 * 1 = 32. Row 1 ran 2: 2 * 2^1 * 4 = 16.
+    let grad = w.variable.grad().unwrap().to_f32_vec().unwrap();
+    assert!((grad[0] - 48.0).abs() < 1e-4, "got {}", grad[0]);
+}
+
+#[test]
+fn a_mask_reads_what_the_body_published_and_a_body_can_still_stop() {
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(Doubler, |double, x, it| {
+            let h = double.forward(x)?;
+            it.publish("size", h.clone());
+            if it.index() == 5 {
+                return it.stop(h);
+            }
+            Ok(h)
+        })
+        .until_mask(
+            |_, it| {
+                let size = it.published("size").expect("the body published it");
+                size.data().max_dim(-1, false)?.gt_scalar(10.0)
+            },
+            20,
+        )
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(rows(&graph, &[1.0, 4.0], 1), vec![16.0, 16.0]);
+    // A row that never satisfies the mask is ended by the body's stop.
+    assert_eq!(rows(&graph, &[0.0, 4.0], 1), vec![0.0, 16.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 6);
+}
+
+#[test]
+fn a_mask_of_the_wrong_shape_is_refused() {
+    let graph = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .until_mask(|x, _| x.data().gt_scalar(10.0), 5)
+        .tag("l")
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]), false);
+    let err = graph.forward(&x).unwrap_err().to_string();
+    assert!(err.contains("one entry per row"), "{err}");
+    assert!(err.contains("2 rows"), "{err}");
+
+    // A per-row count exists only for a mask loop that has run.
+    let plain = FlowBuilder::from(Identity)
+        .loop_body(Doubler)
+        .for_n(2)
+        .tag("l")
+        .build()
+        .unwrap();
+    rows(&plain, &[1.0], 1);
+    let err = plain.loop_steps_per_sample("l").unwrap_err().to_string();
+    assert!(err.contains("mask condition"), "{err}");
+}

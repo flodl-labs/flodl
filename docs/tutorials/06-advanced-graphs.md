@@ -209,6 +209,52 @@ Three things hold for every conditional loop:
 - **A closure has no parameters to train.** A learned condition is a
   module, below.
 
+### Mask conditions - every row decides for itself
+
+The conditions above decide once for the whole batch. A mask condition
+lets each sample stop on its own pass. The closure returns a tensor with
+one entry per row of the state's dimension 0, non-zero for true:
+
+```rust
+.loop_body(refine)
+.until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
+.tag("refine")
+```
+
+`while_mask`, `do_while_mask` and `until_mask` follow the same three
+verbs. What changes is what happens to a row once it is done:
+
+- It **keeps its state**. Later passes do not change it, so a sample gets
+  the result it would get alone, whatever else is in the batch.
+- Its gradients flow through the passes it ran, and only those.
+- The loop ends when every row is done, or at the budget.
+  `graph.loop_steps_per_sample("refine")?` gives the passes each row
+  ran; `loop_steps` gives the slowest row's.
+
+Build the mask with tensor comparisons (`gt_scalar`, `lt`, `logical_and`,
+...) and do not read it back: the loop reads one "all done" flag per
+pass for you.
+
+What a mask does not do:
+
+- **It saves no compute for finished rows while others run.** They still
+  go through the body; their result is discarded.
+- **A body that mixes rows sees them.** Batch statistics include the
+  finished rows.
+- **Published values** are published for every row on every pass that ran.
+
+A learned per-row halt is a body that publishes its halting score and a
+mask that reads it:
+
+```rust
+.loop_with((block, halt), |(block, halt), x, it| {
+    let h = block.forward(x)?;
+    it.publish("halt", halt.forward(&h)?);
+    Ok(h)
+})
+.until_mask(|_, it| it.published("halt").unwrap().data().squeeze(-1)?.gt_scalar(0.0), 20)
+```
+
 ### Condition modules
 
 `while_module`, `do_while_module` and `until_module` take a `Module` in
@@ -263,9 +309,11 @@ drawn per training step. `loop_steps` is the realised depth of a
 conditional loop. The `_at` forms (`set_loop_iterations_at("encoder.refine", 8)`)
 reach a loop in a nested graph.
 
-Inside a captured CUDA graph only `for_n` can be recorded: a condition
-is read on the host at every pass, and a replay runs no host code, so a
-conditional loop refuses the capture. The capture records the depth the
+Inside a captured CUDA graph a `bool` or module condition cannot be
+recorded: it is read on the host at every pass, and a replay runs no
+host code, so the loop refuses the capture. `for_n` can, and so can a
+mask condition, which decides on the device: the replay runs the full
+budget and gives the same values, because finished rows are frozen. The capture records the depth the
 loop had, and a replay is refused once `set_loop_iterations` changed it:
 capture again.
 
@@ -575,6 +623,7 @@ let output = model.forward(&test_input)?;
 | While loop | `loop_body(body).while_cond(cond, max)` | 0..max, runs while true, check before body |
 | Do-while loop | `loop_body(body).do_while_cond(cond, max)` | 1..max, runs while true, check after body |
 | Until loop | `loop_body(body).until_cond(cond, max)` | 1..max, runs until true, check after body |
+| Per-sample condition | `..._mask(\|x, it\| mask, max)` for each of the three | One mask entry per row; a done row keeps its state |
 | Learned condition | `..._module(module, max)` for each of the three | Module output positive = true |
 | Break | `return it.stop(h)` in `LoopBody::step` | Ends any loop with `h` as its output |
 | Loop depth | `tag("l")` ... `graph.set_loop_iterations("l", n)` | Changes the budget between forwards |

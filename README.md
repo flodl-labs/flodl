@@ -250,6 +250,7 @@ state across calls, enabling recurrent architectures without special-casing.
 | `loop_body(body).for_n(n)` | Fixed iteration with BPTT |
 | `loop_with(modules, \|m, x, it\| ..)` | A loop body written as a closure |
 | `loop_body(body).while_cond` / `do_while_cond` / `until_cond` | Conditional loops |
+| `loop_body(body).until_mask` / `while_mask` / `do_while_mask` | Loops where each sample stops on its own pass |
 | `gate(router, modules![...])` | Soft routing - weighted combination |
 | `switch(selector, modules![...])` | Hard routing - only selected branch |
 | `map(body).each()` / `.over(tag)` / `.slices(n)` | Element-wise, tagged, or sliced iteration |

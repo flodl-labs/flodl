@@ -563,4 +563,21 @@ impl Graph {
     pub fn loop_steps(&self, tag: &str) -> Result<usize> {
         Ok(self.loop_ctl(tag)?.steps.get())
     }
+
+    /// How many passes each row ran in the last forward of the loop tagged
+    /// `tag`, as a float tensor with one entry per row of the batch. Only a
+    /// loop with a mask condition (`until_mask` and its siblings) decides
+    /// per row: any other loop is an error, as is asking before a forward.
+    pub fn loop_steps_per_sample(&self, tag: &str) -> Result<crate::tensor::Tensor> {
+        self.loop_ctl(tag)?
+            .row_steps
+            .borrow()
+            .clone()
+            .ok_or_else(|| {
+                TensorError::new(&format!(
+                    "loop_steps_per_sample({tag:?}): no per-row count. The loop needs a mask \
+                 condition (until_mask, while_mask, do_while_mask) and one forward"
+                ))
+            })
+    }
 }

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::autograd::Variable;
 use crate::nn::{LoopStep, Module};
-use crate::tensor::Result;
+use crate::tensor::{Result, Tensor};
 
 use super::FlowBuilder;
 use super::node::*;
@@ -38,9 +38,16 @@ fn module_truth(halt: &Variable, iteration: usize) -> Result<bool> {
 /// state and the pass it is asked about.
 type CondFn = Rc<dyn Fn(&Variable, &LoopStep<'_>) -> Result<bool>>;
 
+/// A mask condition: one entry per row of the state's dimension 0, read
+/// on the device.
+type MaskFn = Rc<dyn Fn(&Variable, &LoopStep<'_>) -> Result<Tensor>>;
+
 /// What decides whether a conditional loop goes on.
 #[derive(Clone)]
 enum Cond {
+    /// A closure returning a mask with one entry per row: each row
+    /// decides for itself, and a row that is done keeps its state.
+    Mask(MaskFn),
     /// A closure returning the boolean itself.
     Closure(CondFn),
     /// A module whose single output is true when positive. Its parameters
@@ -57,6 +64,7 @@ impl Cond {
         index: usize,
     ) -> Result<bool> {
         match self {
+            Cond::Mask(_) => unreachable!("a mask condition runs through run_masked"),
             Cond::Closure(f) => f(state, &LoopStep::for_cond(index, refs, latest)),
             Cond::Module(m) => {
                 let out = match m.as_named_input() {
@@ -88,6 +96,8 @@ pub(crate) struct LoopCtl {
     /// `for_n` runs exactly this many passes, a conditional loop at most.
     pub budget: Rc<Cell<usize>>,
     pub steps: Rc<Cell<usize>>,
+    /// Passes each row ran in the last forward, for a mask condition.
+    pub row_steps: Rc<RefCell<Option<Tensor>>>,
 }
 
 /// Builder for loop constructs. Created by [`FlowBuilder::loop_body`].
@@ -182,6 +192,65 @@ impl LoopBuilder {
         self.conditional(check, Cond::Module(Rc::new(cond)), max_iter)
     }
 
+    /// Repeat while each row's mask entry is true, checked before each
+    /// pass, for at most `max_iter` passes. See
+    /// [`until_mask`](LoopBuilder::until_mask) for how mask conditions work.
+    pub fn while_mask<F>(self, cond: F, max_iter: usize) -> FlowBuilder
+    where
+        F: Fn(&Variable, &LoopStep<'_>) -> Result<Tensor> + 'static,
+    {
+        self.conditional(Check::Before, Cond::Mask(Rc::new(cond)), max_iter)
+    }
+
+    /// Repeat while each row's mask entry is true, checked after each
+    /// pass: every row runs at least once. At most `max_iter` passes. See
+    /// [`until_mask`](LoopBuilder::until_mask) for how mask conditions work.
+    pub fn do_while_mask<F>(self, cond: F, max_iter: usize) -> FlowBuilder
+    where
+        F: Fn(&Variable, &LoopStep<'_>) -> Result<Tensor> + 'static,
+    {
+        let check = Check::After { ends_on: false };
+        self.conditional(check, Cond::Mask(Rc::new(cond)), max_iter)
+    }
+
+    /// Repeat until each row's mask entry is true, checked after each
+    /// pass: every row runs at least once. At most `max_iter` passes.
+    ///
+    /// A mask condition lets every sample of a batch stop on its own pass.
+    /// The closure returns a tensor with one entry per row of the state's
+    /// dimension 0 (non-zero is true), built with tensor comparisons and
+    /// never read back to the host:
+    ///
+    /// ```ignore
+    /// .loop_body(refine)
+    /// .until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
+    /// ```
+    ///
+    /// - A row that is done stays done, and keeps the state it had: later
+    ///   passes do not change it, and gradients reach it only through the
+    ///   passes it ran.
+    /// - The loop ends when every row is done, or at the budget.
+    ///   [`Graph::loop_steps_per_sample`](crate::graph::Graph::loop_steps_per_sample)
+    ///   reports the passes each row ran.
+    /// - Finished rows still go through the body while others run: their
+    ///   result is discarded, not their compute. A body that mixes rows
+    ///   (batch statistics) sees them.
+    /// - A value published per pass is published for every row on every
+    ///   pass that ran.
+    /// - It can be recorded in a captured CUDA graph, where a `bool`
+    ///   condition cannot: the replay runs the full budget and gives the
+    ///   same values, because finished rows are frozen.
+    ///
+    /// A learned per-row halt is a body that publishes its halting score
+    /// and a mask that reads it: `|_, it| it.published("halt")...gt_scalar(0.0)`.
+    pub fn until_mask<F>(self, cond: F, max_iter: usize) -> FlowBuilder
+    where
+        F: Fn(&Variable, &LoopStep<'_>) -> Result<Tensor> + 'static,
+    {
+        let check = Check::After { ends_on: true };
+        self.conditional(check, Cond::Mask(Rc::new(cond)), max_iter)
+    }
+
     fn conditional(self, check: Check, cond: Cond, max_iter: usize) -> FlowBuilder {
         self.finish(check, Some(cond), max_iter, "loop requires max_iter >= 1")
     }
@@ -208,6 +277,7 @@ impl LoopBuilder {
             ctl: LoopCtl {
                 budget: Rc::new(Cell::new(budget)),
                 steps: Rc::new(Cell::new(0)),
+                row_steps: Rc::new(RefCell::new(None)),
             },
         };
         let cond_module = match &cond {
@@ -217,7 +287,7 @@ impl LoopBuilder {
         // A closure reads tags through `LoopStep::tagged`, a module through
         // `NamedInputModule`.
         let cond_takes_refs = match &cond {
-            Some(Cond::Closure(_)) => true,
+            Some(Cond::Closure(_) | Cond::Mask(_)) => true,
             Some(Cond::Module(m)) => m.as_named_input().is_some(),
             None => false,
         };
@@ -385,14 +455,18 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
         // replay is refused once the budget differs.
         use crate::nn::cuda_graph::{CapturePhase, capture_phase, note_host_value};
         if capture_phase() != CapturePhase::Outside {
-            if run.cond.is_some() {
+            if matches!(run.cond, Some(Cond::Closure(_) | Cond::Module(_))) {
                 return Err(crate::tensor::TensorError::new(
                     "a conditional loop cannot be captured in a CUDA graph: its condition is \
                      read on the host at every pass, and a replay runs no host code. Use \
-                     for_n inside the capture",
+                     for_n inside the capture, or a mask condition (until_mask), which \
+                     decides on the device",
                 ));
             }
             note_host_value("a loop's iteration budget", &run.parts.ctl.budget);
+        }
+        if let Some(Cond::Mask(mask)) = &run.cond {
+            return run_masked(&run, mask, inputs);
         }
         let mut state = inputs[0].clone();
         let refs = extract_refs(&run.parts.ports.borrow(), inputs);
@@ -430,6 +504,122 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
         run.parts.ctl.steps.set(ran);
         Ok(vec![state])
     })
+}
+
+/// A loop whose condition is a per-row mask. Each row is done on its own
+/// pass and keeps its state from then on, so running further passes
+/// changes nothing for it: the loop may stop as soon as every row is done,
+/// and gives the same values when it cannot (a captured CUDA graph runs the
+/// full budget).
+fn run_masked(run: &LoopRun, mask: &MaskFn, inputs: &[Variable]) -> Result<Vec<Variable>> {
+    use crate::nn::cuda_graph::{CapturePhase, capture_phase};
+    let mut state = inputs[0].clone();
+    let refs = extract_refs(&run.parts.ports.borrow(), inputs);
+    run.parts.trace_buf.borrow_mut().clear();
+    run.parts.named_buf.borrow_mut().clear();
+    run.body.reset();
+    let mut latest: HashMap<String, Variable> = HashMap::new();
+    let budget = run.parts.ctl.budget.get();
+    let shape = state.shape();
+    let Some(&rows) = shape.first() else {
+        return Err(crate::tensor::TensorError::new(
+            "a mask condition needs a state with a batch dimension: one mask entry per row \
+             of dimension 0",
+        ));
+    };
+    // Reading "all rows done" back is the one host decision, and a capture
+    // forbids it: there the loop runs its budget.
+    let may_exit = capture_phase() != CapturePhase::Capturing;
+    let before = matches!(run.check, Check::Before);
+    let ends_on = matches!(run.check, Check::After { ends_on: true });
+
+    // Rows that are done (1.0), and the passes each row sat out.
+    let mut done: Option<Tensor> = None;
+    let mut idle: Option<Tensor> = None;
+    let mut ran = 0;
+    let rows_done = |state: &Variable,
+                     latest: &HashMap<String, Variable>,
+                     done: Option<Tensor>,
+                     i: usize|
+     -> Result<Tensor> {
+        let m = mask(state, &LoopStep::for_cond(i, &refs, latest))?;
+        if m.numel() != rows {
+            return Err(crate::tensor::TensorError::new(&format!(
+                "loop mask condition at iteration {}: returned shape {:?}, expected one \
+                 entry per row of the state's dimension 0 ({} rows, state shape {:?})",
+                i,
+                m.shape(),
+                rows,
+                state.shape()
+            )));
+        }
+        let m = m.reshape(&[rows])?;
+        let now = if ends_on {
+            m.ne_scalar(0.0)?
+        } else {
+            m.eq_scalar(0.0)?
+        };
+        match done {
+            Some(d) => d.maximum(&now),
+            None => Ok(now),
+        }
+    };
+    let all_done = |done: &Tensor| -> Result<bool> { Ok(done.min()?.item()? > 0.5) };
+
+    for i in 0..budget {
+        if before {
+            let d = rows_done(&state, &latest, done.take(), i)?;
+            let finished = may_exit && all_done(&d)?;
+            done = Some(d);
+            if finished {
+                break;
+            }
+        }
+        let (next, stopped) =
+            dispatch_iteration(run, &state, &refs, &mut latest, i).map_err(|e| {
+                crate::tensor::TensorError::new(&format!("loop iteration {}: {}", i, e))
+            })?;
+        state = match &done {
+            Some(d) => {
+                let mut broadcast = vec![1i64; shape.len()];
+                broadcast[0] = rows;
+                idle = Some(match idle.take() {
+                    Some(sat_out) => sat_out.add(d)?,
+                    None => d.clone(),
+                });
+                Variable::where_cond(&d.reshape(&broadcast)?, &state, &next)?
+            }
+            None => next,
+        };
+        ran += 1;
+        if stopped {
+            break;
+        }
+        // The check after the last pass could not change anything.
+        if !before && i + 1 < budget {
+            let d = rows_done(&state, &latest, done.take(), i)?;
+            let finished = may_exit && all_done(&d)?;
+            done = Some(d);
+            if finished {
+                break;
+            }
+        }
+    }
+    run.parts.ctl.steps.set(ran);
+    let total = Tensor::full(
+        &[rows],
+        ran as f64,
+        crate::tensor::TensorOptions {
+            dtype: crate::tensor::DType::Float32,
+            device: state.device(),
+        },
+    )?;
+    let per_row = match idle {
+        Some(sat_out) => total.sub(&sat_out.to_dtype(crate::tensor::DType::Float32)?)?,
+        None => total,
+    };
+    *run.parts.ctl.row_steps.borrow_mut() = Some(per_row);
+    Ok(vec![state])
 }
 
 /// A loop body made of a closure and the modules it uses, built by

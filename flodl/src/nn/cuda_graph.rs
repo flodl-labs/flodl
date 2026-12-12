@@ -756,4 +756,65 @@ mod tests {
             16.0
         );
     }
+
+    #[test]
+    #[ignore = "CUDA graph capture blocks device-wide RNG; run with: fdl gpu-test-graph"]
+    fn a_mask_loop_is_captured_and_decides_per_row_on_replay() {
+        use crate::autograd::Variable;
+        use crate::graph::FlowBuilder;
+        use crate::nn::{Identity, Module};
+        if !test_device().is_cuda() {
+            return;
+        }
+        let _lock = GRAPH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let opts = test_opts();
+        let input = Tensor::from_f32(&[1.0, 4.0], &[2, 1], test_device()).unwrap();
+        let x = Variable::new(input.clone(), false);
+        let out = Tensor::zeros(&[2, 1], opts).unwrap();
+        let net = FlowBuilder::from(Identity)
+            .loop_body(Doubler)
+            .until_mask(|s, _| s.data().max_dim(-1, false)?.gt_scalar(10.0), 8)
+            .tag("l")
+            .build()
+            .unwrap();
+        let read = |t: &Tensor| {
+            crate::tensor::gpu_synchronize(0);
+            t.to_f32_vec().unwrap()
+        };
+        let eager = net.forward(&x).unwrap().data().to_f32_vec().unwrap();
+        assert_eq!(eager, vec![16.0, 16.0]);
+        assert_eq!(
+            net.loop_steps("l").unwrap(),
+            4,
+            "eager stops when every row is done"
+        );
+
+        let graph = gpu_graph_capture(1, None, || {
+            out.copy_(&net.forward(&x)?.data(), false)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            net.loop_steps("l").unwrap(),
+            8,
+            "a capture records the full budget"
+        );
+        graph.replay().unwrap();
+        assert_eq!(
+            read(&out),
+            eager,
+            "frozen rows make the extra passes harmless"
+        );
+
+        // New data in the same buffer: the replay decides again, per row,
+        // with no host code. 2 crosses 10 after 3 passes, 100 after 1.
+        input
+            .copy_(
+                &Tensor::from_f32(&[2.0, 100.0], &[2, 1], test_device()).unwrap(),
+                false,
+            )
+            .unwrap();
+        graph.replay().unwrap();
+        assert_eq!(read(&out), vec![16.0, 200.0]);
+    }
 }
