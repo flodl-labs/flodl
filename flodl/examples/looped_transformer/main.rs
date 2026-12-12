@@ -21,8 +21,6 @@
 //! Options: `--passes N` (6), `--steps N` (1500), `--seed N` (0),
 //! `--inject`, `--stacked`, `--svg PATH` (needs graphviz).
 
-use std::collections::HashMap;
-
 use flodl::*;
 
 const BITS: usize = 16;
@@ -49,76 +47,36 @@ const LOOP: &str = "passes";
 
 /// The looped model: embed once, run the loop body `passes` times.
 ///
+/// The body is a closure over the modules it uses: it runs this pass's
+/// block, then publishes what the model would answer if it stopped here.
+///
 /// `blocks` is what makes it looped or stacked. One block: every pass
 /// reuses it. `passes` blocks: each pass has its own, an ordinary
 /// transformer of that depth. With `inject`, the embedded input is tagged
 /// and handed to every pass through `.using()`.
 fn model(blocks: usize, passes: usize, inject: bool) -> Result<Graph> {
-    let body = Pass::new(blocks)?;
+    let blocks: Vec<Graph> = (0..blocks).map(|_| block()).collect::<Result<_>>()?;
+    let readout = (LayerNorm::new(D)?, Linear::new(D, 2)?);
     let embed = FlowBuilder::from(Embedding::new(2, D)?);
-    if inject {
-        embed
-            .tag("x0")
-            .loop_body(body)
-            .for_n(passes)
-            .using(&["x0"])
-            .tag(LOOP)
-            .build()
-    } else {
-        embed.loop_body(body).for_n(passes).tag(LOOP).build()
-    }
-}
-
-/// The loop body: run this pass's block, then publish what the model
-/// would answer if it stopped here.
-struct Pass {
-    blocks: Vec<Graph>,
-    norm: LayerNorm,
-    head: Linear,
-}
-
-impl Pass {
-    fn new(blocks: usize) -> Result<Self> {
-        Ok(Pass {
-            blocks: (0..blocks).map(|_| block()).collect::<Result<_>>()?,
-            norm: LayerNorm::new(D)?,
-            head: Linear::new(D, 2)?,
+    let embed = if inject { embed.tag("x0") } else { embed };
+    let looped = embed
+        .loop_with((blocks, readout), |(blocks, (norm, head)), x, it| {
+            let block = &blocks[it.index() % blocks.len()];
+            // The embedded input, when the model was built with injection.
+            let h = match it.tagged("x0") {
+                Ok(x0) => block.forward(&x.add(x0)?)?,
+                Err(_) => block.forward(x)?,
+            };
+            it.publish("logits", head.forward(&norm.forward(&h)?)?);
+            Ok(h)
         })
-    }
-}
-
-impl LoopBody for Pass {
-    fn step(
-        &self,
-        x: &Variable,
-        refs: &HashMap<String, Variable>,
-        it: &mut LoopStep<'_>,
-    ) -> Result<Variable> {
-        let block = &self.blocks[it.index() % self.blocks.len()];
-        // `refs` holds what `.using()` wired in: the embedded input, when
-        // the model was built with injection.
-        let h = match refs.get("x0") {
-            Some(x0) => block.forward(&x.add(x0)?)?,
-            None => block.forward(x)?,
-        };
-        it.publish("logits", self.head.forward(&self.norm.forward(&h)?)?);
-        Ok(h)
-    }
-}
-
-impl Module for Pass {
-    fn forward(&self, x: &Variable) -> Result<Variable> {
-        forward_via_step(self, x)
-    }
-    fn as_loop_body(&self) -> Option<&dyn LoopBody> {
-        Some(self)
-    }
-    fn parameters(&self) -> Vec<Parameter> {
-        let mut p: Vec<Parameter> = self.blocks.iter().flat_map(|b| b.parameters()).collect();
-        p.extend(self.norm.parameters());
-        p.extend(self.head.parameters());
-        p
-    }
+        .for_n(passes);
+    let looped = if inject {
+        looped.using(&["x0"])
+    } else {
+        looped
+    };
+    looped.tag(LOOP).build()
 }
 
 // ------------------------------------------------------------------- data

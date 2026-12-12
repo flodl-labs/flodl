@@ -1065,6 +1065,39 @@ impl Tensor {
         unsafe { ffi::flodl_autograd_node_count(self.handle) }
     }
 
+    /// The trainable leaves that `roots` depend on and that are not among
+    /// `known`: how many, and the shape of the first one found.
+    ///
+    /// The walk follows the autograd graph back from each root and does not
+    /// go behind a tensor in `stops`, whose own history was computed
+    /// elsewhere (a stop that is itself a leaf counts as known). A nonzero
+    /// count means the computation between `stops` and `roots` used a
+    /// parameter that nobody registered, so no optimizer will train it.
+    pub fn unknown_trainable_leaves(
+        roots: &[&Tensor],
+        stops: &[&Tensor],
+        known: &[&Tensor],
+    ) -> Result<(usize, Vec<i64>)> {
+        let handles = |ts: &[&Tensor]| ts.iter().map(|t| t.handle).collect::<Vec<_>>();
+        let (roots, stops, known) = (handles(roots), handles(stops), handles(known));
+        let (mut count, mut shape, mut ndim) = (0i64, [0i64; 8], 0i32);
+        let err = unsafe {
+            ffi::flodl_autograd_unknown_leaves(
+                roots.as_ptr(),
+                roots.len() as i32,
+                stops.as_ptr(),
+                stops.len() as i32,
+                known.as_ptr(),
+                known.len() as i32,
+                &mut count,
+                shape.as_mut_ptr(),
+                &mut ndim,
+            )
+        };
+        check_err(err)?;
+        Ok((count as usize, shape[..ndim as usize].to_vec()))
+    }
+
     /// Detach from the computation graph. Returns a new tensor that shares
     /// storage but has no autograd history.
     pub fn detach(&self) -> Result<Tensor> {

@@ -807,6 +807,18 @@ char* flodl_foreach_addcdiv_scalars_(FlodlTensor* self, FlodlTensor* tensors1,
 // Returns 0 for leaf tensors or tensors without gradient tracking.
 int64_t flodl_autograd_node_count(FlodlTensor t);
 
+// Count the trainable leaves that `roots` depend on and that are not in
+// `known`. The walk starts at each root's grad_fn and does not go behind
+// a `stops` tensor (a stop that is itself a leaf counts as known).
+// `first_shape` (room for 8 dims) and `first_ndim` describe the first
+// such leaf found. Used to tell a caller that a computation reached a
+// parameter nobody registered.
+char* flodl_autograd_unknown_leaves(
+    const FlodlTensor* roots, int n_roots,
+    const FlodlTensor* stops, int n_stops,
+    const FlodlTensor* known, int n_known,
+    int64_t* count, int64_t* first_shape, int* first_ndim);
+
 // --- Fused loss functions ---
 // reduction: 0=None, 1=Mean, 2=Sum (matches at::Reduction)
 

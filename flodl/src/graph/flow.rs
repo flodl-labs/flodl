@@ -565,6 +565,63 @@ impl FlowBuilder {
         LoopBuilder::new(self, Box::new(body))
     }
 
+    /// Start a loop whose body is a closure over the modules it uses.
+    ///
+    /// `modules` is a [`ModuleSet`](crate::nn::ModuleSet): one module, a
+    /// tuple or a `Vec` of them, whole graphs included. They are registered
+    /// with the graph, so their parameters train, move and checkpoint, and
+    /// they come back as the closure's first argument. The closure gets
+    /// the loop's state and the [`LoopStep`](crate::nn::LoopStep) of the
+    /// pass, and returns the next state:
+    ///
+    /// ```ignore
+    /// let net = embed.tag("x0")
+    ///     .loop_with((block, norm, head), |(block, norm, head), x, it| {
+    ///         let h = block.forward(&x.add(it.tagged("x0")?)?)?;
+    ///         it.publish("logits", head.forward(&norm.forward(&h)?)?);
+    ///         if it.index() >= 2 && settled(&h)? {
+    ///             return it.stop(h);
+    ///         }
+    ///         Ok(h)
+    ///     })
+    ///     .for_n(6)
+    ///     .using(&["x0"])
+    ///     .tag("refine")
+    ///     .build()?;
+    /// ```
+    ///
+    /// It finishes like [`loop_body`](Self::loop_body), with `.for_n(n)` or
+    /// one of the conditional forms. Plain data (a threshold, a config) is
+    /// captured by the closure as usual. A *module* must go through
+    /// `modules`: one that is only captured still runs, but the graph does
+    /// not know it, so its parameters never train. Two guards catch that:
+    ///
+    /// - the closure must be `Clone`
+    ///   ([`DeclaresItsModules`](crate::nn::DeclaresItsModules)), and
+    ///   flodl's modules are not, so a module moved into the closure is a
+    ///   compile error naming the captured variable;
+    /// - the first forward that tracks gradients checks every pass: a
+    ///   trainable tensor the closure used that belongs to no module of
+    ///   the set is an error. This catches what the first guard cannot (a
+    ///   module behind an `Rc`, a bare parameter).
+    ///
+    /// A tensor trained on purpose outside the graph is not captured but
+    /// wired in: tag it and hand it to the loop with `.using()`.
+    pub fn loop_with<M, F>(self, modules: M, step: F) -> LoopBuilder
+    where
+        M: crate::nn::ModuleSet,
+        M::Shared: 'static,
+        F: Fn(
+                &M::Shared,
+                &Variable,
+                &mut crate::nn::LoopStep<'_>,
+            ) -> crate::tensor::Result<Variable>
+            + crate::nn::DeclaresItsModules
+            + 'static,
+    {
+        self.loop_body(super::loop_node::LoopFn::new(modules, step))
+    }
+
     /// Hard routing: only the selected branch(es) run, the rest are skipped.
     ///
     /// The router emits 0-based branch indices — either a single scalar index

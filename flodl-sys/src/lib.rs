@@ -1559,6 +1559,18 @@ unsafe extern "C" {
     // --- Autograd diagnostics ---
 
     pub fn flodl_autograd_node_count(t: FlodlTensor) -> i64;
+    #[allow(clippy::too_many_arguments)]
+    pub fn flodl_autograd_unknown_leaves(
+        roots: *const FlodlTensor,
+        n_roots: i32,
+        stops: *const FlodlTensor,
+        n_stops: i32,
+        known: *const FlodlTensor,
+        n_known: i32,
+        count: *mut i64,
+        first_shape: *mut i64,
+        first_ndim: *mut i32,
+    ) -> *mut c_char;
 
     // --- Fused loss functions ---
 

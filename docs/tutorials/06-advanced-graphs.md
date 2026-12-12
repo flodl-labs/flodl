@@ -118,6 +118,48 @@ through time (BPTT) with no special handling.
 indirection when they are not. Loops without `.using()` run a tight
 `body.forward()` loop with no HashMap construction.
 
+### A closure as the body
+
+A body does not need its own type. `loop_with` takes the modules the
+body uses and a closure over them:
+
+```rust
+let g = FlowBuilder::from(embed)
+    .tag("x0")
+    .loop_with((block, norm, head), |(block, norm, head), x, it| {
+        let h = block.forward(&x.add(it.tagged("x0")?)?)?;
+        it.publish("logits", head.forward(&norm.forward(&h)?)?);
+        Ok(h)
+    })
+    .for_n(6)
+    .using(&["x0"])
+    .build()?;
+```
+
+The first argument is a `ModuleSet`: one module, a tuple of up to eight,
+a `Vec`, or any nesting of those, whole graphs included. The graph
+registers them, so their parameters train, move to a device and
+checkpoint, and hands them back as the closure's first argument. `x` is
+the loop's state and `it` the `LoopStep` of the pass (below).
+
+Plain data, a threshold or a config, is captured by the closure as
+usual. **A module must go through the set**: one that is only captured
+would run without the graph knowing it, and its parameters would never
+train. flodl refuses that twice over. A module moved into the closure is
+a compile error naming the captured variable (the closure must be
+`Clone`, and modules are not). Anything that slips past, such as a
+module behind an `Rc`, is an error on the first training forward. A
+tensor you train outside the graph on purpose is wired in with `.tag()`
+and `.using()` instead of captured.
+
+An `Rc<M>` in the set shares one module instance. Keep a clone of the
+`Rc` and put it in a second graph's set: both graphs train and read the
+same weights.
+
+A reusable, named body is still a type implementing `LoopBody` (see
+[per-iteration traces](#per-iteration-traces)); both forms get the same
+`LoopStep` and end the same ways.
+
 ### Conditional loops
 
 A conditional loop takes a condition and a maximum iteration count. The
@@ -529,6 +571,7 @@ let output = model.forward(&test_input)?;
 | Backward ref | `tag("x")` ... `using(&["x"])` | Direct wire, same pass |
 | Forward ref | `using(&["x"])` ... `tag("x")` | State buffer, cross-pass |
 | Fixed loop | `loop_body(body).for_n(n)` | Exactly n iterations |
+| Closure body | `loop_with(modules, \|m, x, it\| ..)` then any loop form | Body written inline over registered modules |
 | While loop | `loop_body(body).while_cond(cond, max)` | 0..max, runs while true, check before body |
 | Do-while loop | `loop_body(body).do_while_cond(cond, max)` | 1..max, runs while true, check after body |
 | Until loop | `loop_body(body).until_cond(cond, max)` | 1..max, runs until true, check after body |
