@@ -173,8 +173,35 @@ hand-written `nn.Module` subclasses -- the benchmark measures how much overhead
 |-----------|-------------|------------------|
 | `residual_tower` | 8 residual blocks with LayerNorm | `also()` residual connections |
 | `gated_routing` | 8-expert soft gate with SoftmaxRouter | `gate()` mixture-of-experts |
-| `iterative_refine` | Fixed 5-iteration refinement loop | `loop_body().for_n()` |
+| `iterative_refine` | Fixed 8-iteration refinement loop | `loop_body().for_n()` |
 | `feedback_fixed` | 10-iteration loop (no adaptive halt) | Fixed loop overhead isolation |
+| `loop_until`, `loop_until_heavy` | The `feedback_fixed` model, the loop ended by a condition read on the host each pass, after 10 passes | `until_cond`: one readback per pass |
+| `loop_mask`, `loop_mask_heavy` | The same model, each row of the batch done on its own pass (4 to 16), the loop ending when all are | `until_mask`, and `compact()` where it is faster |
+| `loop_depth` | The same model, the pass count set per step (4, 8, 12, 16 in turn) | `set_loop_iterations` |
+| `looped_transformer` | One pre-norm transformer block applied 6 times, the embedded input re-added before each pass, a readout and a loss term after each | `loop_with`, `.using()`, per-pass traces |
+
+#### How the loop rows are kept comparable
+
+- **Same number of passes on both sides.** A condition that depends on
+  the weights would stop each framework on a different pass, and the row
+  would compare nothing. Every condition here is a real one, a tensor
+  read each pass, arranged to end on a pass that does not depend on the
+  weights. This is why there is no row with a learned halt.
+- **Two sizes.** The plain rows are batch 128, width 512, one layer:
+  bound by kernel launches, so the loop's own cost shows. The `_heavy`
+  rows are batch 256, width 2048, three layers: bound by the body.
+- **Each side's faster way to write a mask loop.** There are two: run
+  every row and let the finished ones keep their state (`until_mask`;
+  `torch.where` in PyTorch), or run the body on the rows not done yet
+  (`.compact()`; `index_select` and `index_copy` in PyTorch). Each
+  framework runs both and the faster is reported; the run prints both
+  times. The first wins on the light size, the second on the heavy one,
+  on both sides.
+- **The optimizer kept out of it.** PyTorch's Adam runs with whichever
+  kernel is faster at the row's size, the default on the light rows and
+  `fused=True` on the heavy ones, where the default is about 7% slower.
+  flodl picks per tensor size by itself. Without this the heavy rows
+  would measure the optimizer.
 
 ### Optimizer step
 
@@ -188,8 +215,8 @@ batched kernels or as a loop over tensors.
 
 Adam and AdamW have a second row each, `optim_adam_fused` and
 `optim_adamw_fused`, where PyTorch runs with `fused=True`. flodl's Adam
-always uses libtorch's fused kernel, so the default rows compare what a
-user gets on each side and the fused rows compare the same kernel.
+picks its kernel by tensor size, so the default rows compare what a
+user gets on each side and the fused rows give PyTorch its fused kernel.
 
 ### Captured CUDA graph
 

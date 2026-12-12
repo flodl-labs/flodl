@@ -1,8 +1,9 @@
 """Fixed-iteration feedback loop: encoder -> loop(refine, N) -> decoder.
 
-Same architecture as feedback_loop but always runs exactly MAX_ITER iterations
-with no halt check and no GPU->CPU sync per iteration. Isolates pure framework
-overhead for looping from adaptive halt behavior.
+Always runs exactly MAX_ITER iterations with no halt check and no GPU->CPU
+sync per iteration, which isolates the framework's own cost of looping. The
+loop_until row (loops.py) is the same model with a condition read on the host
+each pass.
 """
 
 import torch

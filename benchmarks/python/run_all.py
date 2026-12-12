@@ -9,7 +9,7 @@ from harness import get_device, print_result, print_summary
 from tier1 import mlp, convnet, gru_seq, transformer, lstm_seq, conv_autoencoder, resnet20
 from optim import step as optim_step
 from pipeline import cifar
-from tier2 import residual_tower, gated_routing, iterative_refine, feedback_loop_fixed
+from tier2 import residual_tower, gated_routing, iterative_refine, feedback_loop_fixed, loops
 
 
 BENCHMARKS = {
@@ -54,6 +54,13 @@ def main():
     run_all = not tier1_only and not tier2_only and not optim_only and single is None
 
     runners = {name: module.run for name, module in BENCHMARKS.items()}
+    # Loops that end on a condition, per sample, or at a depth set per step.
+    runners["loop_until"] = loops.run_until
+    runners["loop_until_heavy"] = loops.run_until_heavy
+    runners["loop_mask"] = loops.run_mask
+    runners["loop_mask_heavy"] = loops.run_mask_heavy
+    runners["loop_depth"] = loops.run_depth
+    runners["looped_transformer"] = loops.run_looped_transformer
     if device.type == "cuda":
         for name, module in GRAPH.items():
             runners[name] = lambda device, module=module: module.run(device, captured=True)

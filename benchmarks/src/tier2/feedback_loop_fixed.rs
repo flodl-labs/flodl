@@ -1,9 +1,9 @@
 //! Fixed-iteration feedback loop benchmark: encoder → loop(refine, N) → decoder.
 //!
-//! Same architecture as `feedback_loop` but uses `.for_n(MAX_ITER)` instead of
-//! `.until_module()`. Both sides always run exactly MAX_ITER iterations with no
-//! halt check and no GPU→CPU sync per iteration. This isolates pure framework
-//! overhead for looping from adaptive halt behavior.
+//! Both sides always run exactly MAX_ITER iterations with no halt check and
+//! no GPU→CPU sync per iteration, which isolates the framework's own cost
+//! of looping. The `loop_until` row (`loops.rs`) is the same model with a
+//! condition read on the host each pass.
 
 use flodl::*;
 use crate::harness::{BenchConfig, BenchResult, run_benchmark};
@@ -30,7 +30,7 @@ fn bench(device: Device, captured: bool) -> Result<BenchResult> {
 
     let opts = TensorOptions { dtype: DType::Float32, device };
 
-    // Loop body: residual refinement block (identical to feedback_loop)
+    // Loop body: residual refinement block
     let loop_body = FlowBuilder::new()
         .also(
             FlowBuilder::from(Linear::on_device(DIM, DIM, device)?)
