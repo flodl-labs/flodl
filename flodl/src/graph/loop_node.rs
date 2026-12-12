@@ -432,6 +432,145 @@ fn make_loop_func(run: LoopRun) -> NodeFn {
     })
 }
 
+/// A loop body made of a closure and the modules it uses, built by
+/// [`FlowBuilder::loop_with`].
+pub(super) struct LoopFn<S, F> {
+    shared: S,
+    modules: Vec<Rc<dyn Module>>,
+    step: F,
+    guard: Cell<Guard>,
+}
+
+/// Where the check for a module the closure did not declare stands. It
+/// covers every pass of the first forward that tracks gradients: a closure
+/// may reach a different module on each pass.
+#[derive(Clone, Copy, PartialEq)]
+enum Guard {
+    Pending,
+    Checking,
+    Done,
+}
+
+impl<S, F> LoopFn<S, F>
+where
+    F: Fn(&S, &Variable, &mut LoopStep<'_>) -> Result<Variable>,
+{
+    pub(super) fn new<M: crate::nn::ModuleSet<Shared = S>>(modules: M, step: F) -> Self {
+        let shared = modules.into_shared();
+        let mut list = Vec::new();
+        M::collect_modules(&shared, &mut list);
+        LoopFn {
+            shared,
+            modules: list,
+            step,
+            guard: Cell::new(Guard::Pending),
+        }
+    }
+
+    /// Refuse a trainable tensor this pass used that no module of the set
+    /// owns: the graph would run it and never train it.
+    fn check_declared(&self, input: &Variable, out: &Variable, it: &LoopStep<'_>) -> Result<()> {
+        let mut roots = vec![out.data()];
+        roots.extend(it.published_now().iter().map(|v| v.data()));
+        if !roots.iter().any(|t| t.requires_grad()) {
+            // No autograd graph (eval, no_grad): nothing to read, and
+            // nothing trains either. The check waits for a tracked forward.
+            return Ok(());
+        }
+        self.guard.set(Guard::Checking);
+        let mut stops = vec![input.data()];
+        stops.extend(it.all_tagged().iter().map(|v| v.data()));
+        let known: Vec<_> = Module::parameters(self)
+            .iter()
+            .map(|p| p.variable.data())
+            .collect();
+        let (roots, stops, known): (Vec<_>, Vec<_>, Vec<_>) = (
+            roots.iter().collect(),
+            stops.iter().collect(),
+            known.iter().collect(),
+        );
+        let (count, shape) =
+            crate::tensor::Tensor::unknown_trainable_leaves(&roots, &stops, &known)?;
+        if count == 0 {
+            return Ok(());
+        }
+        Err(crate::tensor::TensorError::new(&format!(
+            "loop_with: on pass {} the closure used {} trainable tensor(s) that no module of \
+             its set owns (the first has shape {:?}). A module the closure only captures runs \
+             but is unknown to the graph, so it never trains: pass it in loop_with's first \
+             argument and use it from the closure's first parameter. A tensor trained outside \
+             the graph on purpose is wired in with .tag() and .using()",
+            it.index(),
+            count,
+            shape
+        )))
+    }
+}
+
+impl<S, F> crate::nn::LoopBody for LoopFn<S, F>
+where
+    F: Fn(&S, &Variable, &mut LoopStep<'_>) -> Result<Variable>,
+{
+    fn step(
+        &self,
+        input: &Variable,
+        _refs: &HashMap<String, Variable>,
+        it: &mut LoopStep<'_>,
+    ) -> Result<Variable> {
+        let out = (self.step)(&self.shared, input, it)?;
+        if self.guard.get() != Guard::Done {
+            self.check_declared(input, &out, it)?;
+        }
+        Ok(out)
+    }
+}
+
+// Parameters, buffers and device moves come from the trait defaults, which
+// walk `sub_modules`.
+impl<S, F> Module for LoopFn<S, F>
+where
+    F: Fn(&S, &Variable, &mut LoopStep<'_>) -> Result<Variable>,
+{
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        crate::nn::forward_via_step(self, input)
+    }
+
+    fn name(&self) -> &str {
+        "loop_fn"
+    }
+
+    fn as_loop_body(&self) -> Option<&dyn crate::nn::LoopBody> {
+        Some(self)
+    }
+
+    fn sub_modules(&self) -> Vec<Rc<dyn Module>> {
+        self.modules.clone()
+    }
+
+    fn set_training(&self, training: bool) {
+        for m in &self.modules {
+            m.set_training(training);
+        }
+    }
+
+    // The loop calls this before its first pass, which is what ends the
+    // check after one tracked forward.
+    fn reset(&self) {
+        if self.guard.get() == Guard::Checking {
+            self.guard.set(Guard::Done);
+        }
+        for m in &self.modules {
+            m.reset();
+        }
+    }
+
+    fn detach_state(&self) {
+        for m in &self.modules {
+            m.detach_state();
+        }
+    }
+}
+
 /// Bundles body + optional condition for parameter collection.
 struct LoopComposite {
     body: Rc<dyn Module>,

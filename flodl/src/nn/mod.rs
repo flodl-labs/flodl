@@ -46,6 +46,7 @@ pub mod linear;
 pub mod loss;
 pub mod lstm;
 pub mod lstmcell;
+pub mod module_set;
 pub mod optim;
 pub mod padding;
 pub mod parameter;
@@ -53,6 +54,8 @@ pub mod pooling;
 pub mod rmsnorm;
 pub mod rope;
 pub mod scheduler;
+
+pub use module_set::{DeclaresItsModules, ModuleSet};
 
 pub use activation::{
     ELU, Flatten, GELU, GeluApprox, Hardsigmoid, Hardswish, Identity, LeakyReLU, LogSoftmax, Mish,
@@ -463,6 +466,21 @@ impl<'a> LoopStep<'a> {
             index,
             stopped: false,
         }
+    }
+
+    /// What the body published on this pass so far.
+    pub(crate) fn published_now(&self) -> Vec<Variable> {
+        self.named
+            .as_deref()
+            .map(|n| n.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Every tagged value wired into the loop.
+    pub(crate) fn all_tagged(&self) -> Vec<Variable> {
+        self.refs
+            .map(|r| r.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Whether the body asked to leave the loop on this pass.

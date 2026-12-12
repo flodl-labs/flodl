@@ -1003,3 +1003,252 @@ impl Module for ScaleBy {
         input.mul_scalar(self.0)
     }
 }
+
+// --- Closure bodies: loop_with ---
+
+fn linear(i: i64, o: i64) -> Linear {
+    Linear::on_device(i, o, crate::tensor::test_device()).unwrap()
+}
+
+/// Records the mode it was last put in.
+struct ModeProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>);
+impl Module for ModeProbe {
+    fn forward(&self, input: &Variable) -> Result<Variable> {
+        Ok(input.clone())
+    }
+    fn set_training(&self, training: bool) {
+        self.0.set(Some(training));
+    }
+}
+
+#[test]
+fn a_closure_body_registers_and_trains_its_modules() {
+    // Entry linear (2 params) + three in the closure's set (6 params).
+    let graph = FlowBuilder::from(linear(2, 2))
+        .loop_with(
+            (linear(2, 2), linear(2, 2), linear(2, 1)),
+            |(block, norm, head), x, it| {
+                let h = block.forward(x)?;
+                it.publish("logits", head.forward(&norm.forward(&h)?)?);
+                Ok(h)
+            },
+        )
+        .for_n(3)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(graph.parameters().len(), 8);
+
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), false);
+    let y = graph.forward(&x).unwrap();
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+    let logits = graph.traces("logits").unwrap();
+    assert_eq!(logits.len(), 3, "one publish per pass");
+
+    // A loss on the state and on every published pass reaches all of them.
+    let mut loss = y.sum().unwrap();
+    for l in &logits {
+        loss = loss.add(&l.sum().unwrap()).unwrap();
+    }
+    loss.backward().unwrap();
+    for p in graph.parameters() {
+        assert!(p.variable.grad().is_some(), "{} has no gradient", p.name);
+    }
+}
+
+#[test]
+fn a_closure_body_has_the_whole_loop_step() {
+    // Captured plain data, the pass index, a tag and stop, in one closure.
+    let gain = 3.0;
+    let graph = FlowBuilder::from(Identity)
+        .tag("x0")
+        .loop_with(Doubler, move |double, x, it| {
+            let h = double.forward(x)?.add(it.tagged("x0")?)?;
+            if it.index() == 2 {
+                return it.stop(h.mul_scalar(gain)?);
+            }
+            Ok(h)
+        })
+        .for_n(9)
+        .using(&["x0"])
+        .tag("l")
+        .build()
+        .unwrap();
+    // 1 -> 3 -> 7 -> (15 * 3), stopped on the third pass.
+    assert_eq!(run_loop(&graph, &[1.0]), vec![45.0]);
+    assert_eq!(graph.loop_steps("l").unwrap(), 3);
+
+    // The conditional forms and the budget apply to a closure body too.
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(Doubler, |double, x, _| double.forward(x))
+        .while_cond(|x, _| Ok(x.max()?.item()? < 10.0), 20)
+        .tag("l")
+        .build()
+        .unwrap();
+    assert_eq!(run_loop(&graph, &[1.0]), vec![16.0]);
+    graph.set_loop_iterations("l", 2).unwrap();
+    assert_eq!(run_loop(&graph, &[1.0]), vec![4.0]);
+}
+
+#[test]
+fn a_module_set_nests_vecs_tuples_and_graphs() {
+    let inner = FlowBuilder::from(linear(2, 2))
+        .through(ReLU::new())
+        .build()
+        .unwrap();
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(
+            (
+                inner,
+                vec![linear(2, 2), linear(2, 2)],
+                (linear(2, 2), Doubler),
+            ),
+            |(graph, blocks, (last, double)), x, it| {
+                let h = blocks[it.index() % blocks.len()].forward(&graph.forward(x)?)?;
+                double.forward(&last.forward(&h)?)
+            },
+        )
+        .for_n(4)
+        .build()
+        .unwrap();
+    // graph 2 + two blocks 4 + last 2; Doubler has none.
+    assert_eq!(graph.parameters().len(), 8);
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), true);
+    graph
+        .forward(&x)
+        .unwrap()
+        .sum()
+        .unwrap()
+        .backward()
+        .unwrap();
+    for p in graph.parameters() {
+        assert!(p.variable.grad().is_some(), "{} has no gradient", p.name);
+    }
+}
+
+#[test]
+fn an_rc_in_a_module_set_shares_one_module_between_graphs() {
+    let shared = std::rc::Rc::new(linear(2, 2));
+    let build = |n: usize| {
+        FlowBuilder::from(Identity)
+            .loop_with(shared.clone(), |block, x, _| block.forward(x))
+            .for_n(n)
+            .build()
+            .unwrap()
+    };
+    let (a, b) = (build(1), build(3));
+    let ids = |g: &Graph| {
+        g.parameters()
+            .iter()
+            .map(|p| p.variable.id())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&a), ids(&b), "the same parameters, not copies");
+
+    // A write through one graph is what the other computes with.
+    for p in a.parameters() {
+        let zeros = Tensor::zeros_like(&p.variable.data()).unwrap();
+        p.variable.set_data(zeros);
+    }
+    assert_eq!(run_loop(&b, &[1.0, 2.0]), vec![0.0, 0.0]);
+}
+
+#[test]
+fn a_closure_body_passes_mode_changes_to_its_modules() {
+    let mode = std::rc::Rc::new(std::cell::Cell::new(None));
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(
+            (ModeProbe(mode.clone()), Doubler),
+            |(probe, double), x, _| double.forward(&probe.forward(x)?),
+        )
+        .for_n(1)
+        .build()
+        .unwrap();
+    graph.eval();
+    assert_eq!(mode.get(), Some(false));
+    graph.train();
+    assert_eq!(mode.get(), Some(true));
+}
+
+#[test]
+fn a_closure_that_captured_a_module_behind_an_rc_is_refused() {
+    // The compiler refuses a module moved into the closure; behind an Rc
+    // it compiles, and the first tracked forward catches it.
+    let stray = std::rc::Rc::new(linear(2, 2));
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(linear(2, 2), move |block, x, _| {
+            stray.forward(&block.forward(x)?)
+        })
+        .for_n(2)
+        .build()
+        .unwrap();
+    assert_eq!(graph.parameters().len(), 2, "the stray layer is unknown");
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), false);
+    let err = graph.forward(&x).unwrap_err().to_string();
+    assert!(err.contains("no module of its set owns"), "{err}");
+    assert!(err.contains("2 trainable"), "weight and bias: {err}");
+    assert!(err.contains("first argument"), "{err}");
+}
+
+#[test]
+fn the_undeclared_module_check_covers_every_pass_and_published_values() {
+    // Used on the last pass only, and only in what the body publishes.
+    let stray = std::rc::Rc::new(linear(2, 1));
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(linear(2, 2), move |block, x, it| {
+            let h = block.forward(x)?;
+            if it.index() == 2 {
+                it.publish("readout", stray.forward(&h)?);
+            }
+            Ok(h)
+        })
+        .for_n(3)
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), false);
+    let err = graph.forward(&x).unwrap_err().to_string();
+    assert!(err.contains("on pass 2"), "{err}");
+}
+
+#[test]
+fn the_undeclared_module_check_accepts_what_is_legitimate() {
+    // An input that requires grad, a tagged value computed upstream by a
+    // registered layer, and an outside tensor wired in through a tag: none
+    // is a module the closure hid.
+    let graph = FlowBuilder::from(linear(2, 2))
+        .tag("ctx")
+        .loop_with(linear(2, 2), |block, x, it| {
+            block.forward(x)?.add(it.tagged("ctx")?)
+        })
+        .for_n(3)
+        .using(&["ctx"])
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), true);
+    for _ in 0..3 {
+        graph
+            .forward(&x)
+            .unwrap()
+            .sum()
+            .unwrap()
+            .backward()
+            .unwrap();
+    }
+
+    // Under no_grad there is no graph to read: the forward runs, and the
+    // check still fires on the first tracked one.
+    let stray = std::rc::Rc::new(linear(2, 2));
+    let graph = FlowBuilder::from(Identity)
+        .loop_with(linear(2, 2), move |block, x, _| {
+            stray.forward(&block.forward(x)?)
+        })
+        .for_n(1)
+        .build()
+        .unwrap();
+    let x = Variable::new(from_f32(&[1.0, 2.0], &[1, 2]), false);
+    {
+        let _no_grad = crate::autograd::NoGradGuard::new();
+        graph.forward(&x).unwrap();
+    }
+    assert!(graph.forward(&x).is_err());
+}

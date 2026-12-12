@@ -18,23 +18,20 @@ one to two minutes on a CPU.
 
 ```rust
 FlowBuilder::from(Embedding::new(2, D)?)
-    .loop_body(Pass::new(1)?)   // one block
-    .for_n(6)                   // six passes through it
+    .loop_with((blocks, (norm, head)), |(blocks, (norm, head)), x, it| {
+        let h = blocks[it.index() % blocks.len()].forward(x)?;
+        it.publish("logits", head.forward(&norm.forward(&h)?)?);
+        Ok(h)
+    })
+    .for_n(6)                   // six passes through one block
     .build()
 ```
 
-`Pass` is the loop body: it runs the block and publishes a readout, so
-the answer can be read after every pass (`graph.traces("logits")`). With
-`--inject` the embedded input is tagged and wired into every pass:
-
-```rust
-FlowBuilder::from(Embedding::new(2, D)?)
-    .tag("x0")
-    .loop_body(Pass::new(1)?)
-    .for_n(6)
-    .using(&["x0"])
-    .build()
-```
+The loop body is a closure over the modules it uses: it runs the block
+and publishes a readout, so the answer can be read after every pass
+(`graph.traces("logits")`). With `--inject` the embedded input is tagged,
+wired into the loop with `.using(&["x0"])`, and the closure adds
+`it.tagged("x0")` to the state before each pass.
 
 `--stacked` gives the body six blocks, one per pass: an ordinary 6-layer
 transformer with the same readout and the same loss.
@@ -90,7 +87,7 @@ lowest and highest in brackets:
 
 - `loop_body(..).for_n(n)`: a loop as a graph node, weights shared across
   passes
-- `LoopBody::step` with `LoopStep::publish`, and `Graph::traces` to read
+- `loop_with` for a closure body, `LoopStep::publish`, and `Graph::traces` to read
   a value from every pass
 - `.tag()` and `.using()` to hand an earlier value to every pass
 - `LoopStep::index` for the pass number, and `Graph::set_loop_iterations`

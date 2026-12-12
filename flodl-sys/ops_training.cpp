@@ -12,6 +12,7 @@
 #include "helpers.h"
 #include <ATen/autocast_mode.h>
 #include <torch/csrc/autograd/function.h>
+#include <torch/csrc/autograd/functions/accumulate_grad.h>
 #include <torch/csrc/autograd/variable.h>
 #include <queue>
 #include <utility>
@@ -1337,6 +1338,69 @@ extern "C" int64_t flodl_autograd_node_count(FlodlTensor t) {
         flodl_fatal("flodl_autograd_node_count", e.what());
     } catch (...) {
         flodl_fatal("flodl_autograd_node_count", nullptr);
+    }
+}
+
+extern "C" char* flodl_autograd_unknown_leaves(
+        const FlodlTensor* roots, int n_roots,
+        const FlodlTensor* stops, int n_stops,
+        const FlodlTensor* known, int n_known,
+        int64_t* count, int64_t* first_shape, int* first_ndim) {
+    try {
+        *count = 0;
+        *first_ndim = 0;
+        std::unordered_set<const at::TensorImpl*> known_leaves;
+        for (int i = 0; i < n_known; i++) {
+            known_leaves.insert(unwrap(known[i]).unsafeGetTensorImpl());
+        }
+        // The walk does not go behind a stop: what a stop depends on was
+        // computed elsewhere. A stop that is itself a leaf is known.
+        std::unordered_set<torch::autograd::Node*> visited;
+        for (int i = 0; i < n_stops; i++) {
+            auto& stop = unwrap(stops[i]);
+            if (auto fn = stop.grad_fn()) {
+                visited.insert(fn.get());
+            } else {
+                known_leaves.insert(stop.unsafeGetTensorImpl());
+            }
+        }
+        std::unordered_set<const at::TensorImpl*> unknown;
+        auto leaf = [&](const at::Tensor& v) {
+            auto* impl = v.unsafeGetTensorImpl();
+            if (!v.requires_grad() || known_leaves.count(impl)) return;
+            if (unknown.insert(impl).second && unknown.size() == 1) {
+                auto sizes = v.sizes();
+                *first_ndim = static_cast<int>(std::min<size_t>(sizes.size(), 8));
+                for (int d = 0; d < *first_ndim; d++) first_shape[d] = sizes[d];
+            }
+        };
+        std::queue<torch::autograd::Node*> q;
+        for (int i = 0; i < n_roots; i++) {
+            auto& root = unwrap(roots[i]);
+            if (auto fn = root.grad_fn()) {
+                if (visited.insert(fn.get()).second) q.push(fn.get());
+            } else {
+                leaf(root);
+            }
+        }
+        while (!q.empty()) {
+            auto* node = q.front();
+            q.pop();
+            if (auto* acc = dynamic_cast<torch::autograd::AccumulateGrad*>(node)) {
+                leaf(acc->variable);
+                continue;
+            }
+            for (auto& edge : node->next_edges()) {
+                auto* next = edge.function.get();
+                if (next && visited.insert(next).second) q.push(next);
+            }
+        }
+        *count = static_cast<int64_t>(unknown.size());
+        return nullptr;
+    } catch (const std::exception& e) {
+        return make_error(e.what());
+    } catch (...) {
+        return make_error("flodl: non-standard C++ exception");
     }
 }
 
