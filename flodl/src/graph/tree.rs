@@ -306,6 +306,34 @@ impl Graph {
         }
     }
 
+    /// [`Self::set_loop_iterations`] for a loop in a nested graph, by label
+    /// path (`"encoder.refine"`).
+    pub fn set_loop_iterations_at(&self, path: &str, n: usize) -> Result<()> {
+        let (graph, tag) = self.resolve_tag(path, "set_loop_iterations_at")?;
+        graph.set_loop_iterations(&tag, n)
+    }
+
+    /// [`Self::loop_iterations`] for a loop in a nested graph, by label path.
+    pub fn loop_iterations_at(&self, path: &str) -> Result<usize> {
+        let (graph, tag) = self.resolve_tag(path, "loop_iterations_at")?;
+        graph.loop_iterations(&tag)
+    }
+
+    /// [`Self::loop_steps`] for a loop in a nested graph, by label path.
+    pub fn loop_steps_at(&self, path: &str) -> Result<usize> {
+        let (graph, tag) = self.resolve_tag(path, "loop_steps_at")?;
+        graph.loop_steps(&tag)
+    }
+
+    fn resolve_tag(&self, path: &str, what: &str) -> Result<(&Graph, String)> {
+        match self.resolve(path)? {
+            ResolvedPath::Subgraph(_) => Err(TensorError::new(&format!(
+                "{what}: {path:?} resolves to a subgraph, not a tag"
+            ))),
+            ResolvedPath::Tag { graph, tag } => Ok((graph, tag)),
+        }
+    }
+
     /// Collect metrics from label paths into observation buffers.
     /// Each path must resolve to a tag (not a subgraph).
     /// Metrics are stored in the target graph's batch buffer.

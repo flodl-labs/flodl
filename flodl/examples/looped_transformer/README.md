@@ -90,8 +90,10 @@ lowest and highest in brackets:
 
 - `loop_body(..).for_n(n)`: a loop as a graph node, weights shared across
   passes
-- `LoopBody::step` with `TraceEmit::publish`, and `Graph::traces` to read
+- `LoopBody::step` with `LoopStep::publish`, and `Graph::traces` to read
   a value from every pass
 - `.tag()` and `.using()` to hand an earlier value to every pass
+- `LoopStep::index` for the pass number, and `Graph::set_loop_iterations`
+  to run the trained loop at another depth
 - `also()` for the block's two residual connections
 - `MultiheadAttention` with `RotaryEmbedding`

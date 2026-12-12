@@ -13,7 +13,7 @@ pub(crate) use crate::graph::{
     SigmoidRouter, SoftmaxRouter, ThresholdHalt,
 };
 pub(crate) use crate::nn::{
-    Identity, Linear, LoopBody, NamedInputModule, Optimizer, ReLU, SGD, Sigmoid, TraceEmit,
+    Identity, Linear, LoopBody, LoopStep, NamedInputModule, Optimizer, ReLU, SGD, Sigmoid,
     forward_via_step, mse_loss,
 };
 pub(crate) use crate::tensor::Tensor;

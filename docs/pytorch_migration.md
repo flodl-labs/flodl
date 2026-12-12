@@ -1342,9 +1342,13 @@ let model = FlowBuilder::from(init_module)
     .through(head_module)
     .build()?;
 
+// Or until a condition holds:
+    .loop_body(step_module)
+    .until_cond(|x, _| Ok(x.max()?.item()? > 0.95), 20)  // max 20 iters
+
 // Or with learned halting:
     .loop_body(step_module)
-    .until_cond(ThresholdHalt::new(0.95), 20)  // max 20 iters
+    .until_module(LearnedHalt::new(dim)?, 20)
 ```
 
 ### Routing (Mixture of Experts)

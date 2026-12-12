@@ -1,6 +1,6 @@
 //! Feedback loop benchmark: encoder → adaptive loop with learned halt → decoder.
 //!
-//! Tests `.loop_body().until_cond()` — the body runs repeatedly until a
+//! Tests `.loop_body().until_module()` — the body runs repeatedly until a
 //! learned halt condition fires, up to a maximum iteration count.
 //! This is the FBRL-style pattern: process → evaluate → loop back.
 //!
@@ -41,7 +41,7 @@ pub fn run(device: Device) -> Result<BenchResult> {
         .through(GELU)
         .through(LayerNorm::on_device(DIM, device)?)
         .loop_body(loop_body)
-        .until_cond(halt, MAX_ITER)
+        .until_module(halt, MAX_ITER)
         .through(Linear::on_device(DIM, DIM, device)?)
         .build()?;
 

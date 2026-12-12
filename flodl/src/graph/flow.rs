@@ -559,7 +559,8 @@ impl FlowBuilder {
     }
 
     /// Start a loop construct. Chain with `.for_n(n)`, `.while_cond(cond, max)`,
-    /// or `.until_cond(cond, max)` to finalize.
+    /// `.do_while_cond(cond, max)` or `.until_cond(cond, max)` to finalize;
+    /// see [`crate::graph::LoopBuilder`] for the full set.
     pub fn loop_body(self, body: impl Module + 'static) -> LoopBuilder {
         LoopBuilder::new(self, Box::new(body))
     }
@@ -697,6 +698,7 @@ impl FlowBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
 
@@ -806,6 +808,7 @@ impl FlowBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
 
@@ -835,6 +838,7 @@ impl FlowBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
 
@@ -858,6 +862,7 @@ impl FlowBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
         NodeRef {
@@ -899,6 +904,7 @@ impl FlowBuilder {
                 trace_buf: None,
                 named_trace_buf: None,
                 loop_ports: None,
+                loop_ctl: None,
             },
         );
 

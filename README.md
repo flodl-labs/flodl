@@ -231,7 +231,7 @@ let g = FlowBuilder::from(encoder).tag("encoded")
     .gate(router, modules![expert_a, expert_b]).using(&["encoded"])
     .switch(selector, modules![light_path, heavy_path]).using(&["refined"])
     .through(StateAdd).using(&["memory"]).tag("memory")
-    .loop_body(decoder).while_cond(halt_condition, 10)
+    .loop_body(decoder).until_module(halt_condition, 10)
     .through(output_head)
     .build()?;
 ```
@@ -248,7 +248,7 @@ state across calls, enabling recurrent architectures without special-casing.
 | `split(modules![...]).merge(op)` | Parallel branches, merged by `Add` or `Mean` |
 | `tag(name)` / `using(refs)` | Named references - backward or forward (across calls) |
 | `loop_body(body).for_n(n)` | Fixed iteration with BPTT |
-| `loop_body(body).while_cond` / `until_cond` | Conditional loops |
+| `loop_body(body).while_cond` / `do_while_cond` / `until_cond` | Conditional loops |
 | `gate(router, modules![...])` | Soft routing - weighted combination |
 | `switch(selector, modules![...])` | Hard routing - only selected branch |
 | `map(body).each()` / `.over(tag)` / `.slices(n)` | Element-wise, tagged, or sliced iteration |

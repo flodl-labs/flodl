@@ -4,14 +4,15 @@ use crate::autograd::Variable;
 use crate::nn::{Linear, Module};
 use crate::tensor::{Device, Result, Tensor};
 
-/// Threshold-based halt condition for Loop.While / Loop.Until.
+/// Threshold-based condition module for a loop.
 ///
-/// Signals halt (positive output) when the maximum element of the state
-/// exceeds the threshold.
+/// Its output is positive when the maximum element of the state exceeds
+/// the threshold, which `until_module` reads as "stop". A condition this
+/// simple can also be a closure: `.until_cond(|x, _| Ok(x.max()?.item()? > 50.0), 20)`.
 ///
 /// ```ignore
 /// FlowBuilder::from(body)
-///     .loop_body(body).until_cond(ThresholdHalt::new(50.0), 20)
+///     .loop_body(body).until_module(ThresholdHalt::new(50.0), 20)
 /// ```
 pub struct ThresholdHalt {
     threshold: f32,
@@ -53,7 +54,7 @@ impl Module for ThresholdHalt {
 ///
 /// ```ignore
 /// FlowBuilder::from(body)
-///     .loop_body(body).until_cond(LearnedHalt::new(hidden_dim)?, 20)
+///     .loop_body(body).until_module(LearnedHalt::new(hidden_dim)?, 20)
 /// ```
 pub struct LearnedHalt {
     proj: Rc<Linear>,

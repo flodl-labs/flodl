@@ -1,10 +1,11 @@
 //! Deprecated names, kept so existing code keeps compiling.
 //!
-//! Two renaming arcs live here. The bulk is the `cuda_*` / `Cuda*` →
+//! Three renaming arcs live here. The bulk is the `cuda_*` / `Cuda*` →
 //! `gpu_*` / `Gpu*` sweep documented below; the tail is the convergence-guard
 //! rename (`TrendGuard` →
 //! [`LevelGuard`](crate::distributed::ddp_run::LevelGuard), `MsfGuard` →
-//! [`GrowthGuard`](crate::distributed::ddp_run::GrowthGuard)).
+//! [`GrowthGuard`](crate::distributed::ddp_run::GrowthGuard)) and the loop
+//! step's (`TraceEmit` → [`LoopStep`](crate::nn::LoopStep)).
 //!
 //! The GPU vendor is a build-time property of the libtorch you link
 //! against, not something these entry points select: on a ROCm build
@@ -51,6 +52,10 @@ pub type CudaEventFlags = GpuEventFlagsInner;
 /// Deprecated alias for [`crate::GpuGraph`].
 #[deprecated(note = "renamed to `GpuGraph` — ROCm calls the same construct a HIP graph")]
 pub type CudaGraph = GpuGraph;
+
+/// Deprecated alias for [`crate::LoopStep`].
+#[deprecated(note = "renamed to `LoopStep`, which also carries the pass index and `stop`")]
+pub type TraceEmit<'a> = crate::nn::LoopStep<'a>;
 
 /// Deprecated alias for [`crate::gpu_available`].
 #[deprecated(note = "renamed to `gpu_available`")]

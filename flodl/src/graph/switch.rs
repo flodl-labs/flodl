@@ -61,6 +61,7 @@ pub(super) fn wire_switch(
             trace_buf: None,
             named_trace_buf: None,
             loop_ports: None,
+            loop_ctl: None,
         },
     );
 

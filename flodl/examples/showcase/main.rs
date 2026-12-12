@@ -41,8 +41,8 @@ use flodl::Monitor;
 use flodl::{
     Adam, BatchNorm, CosineScheduler, Device, Dropout, FlowBuilder, GELU, Graph, LayerNorm,
     LearnedHalt, Linear, MergeOp, Module, NamedInputModule, Optimizer, Reshape, SiLU,
-    SoftmaxRouter, StateAdd, Tensor, ThresholdHalt, Variable, clip_grad_norm, load_checkpoint_file,
-    modules, mse_loss, no_grad, save_checkpoint_file,
+    SoftmaxRouter, StateAdd, Tensor, Variable, clip_grad_norm, load_checkpoint_file, modules,
+    mse_loss, no_grad, save_checkpoint_file,
 };
 
 // ---------------------------------------------------------------------------
@@ -629,14 +629,15 @@ fn build_showcase() -> flodl::Result<Graph> {
         .through(StateAdd)
         .using(&["memory"])
         .tag("memory")
-        // .while_cond() repeats until the halt module signals stop (or max iterations).
-        // ThresholdHalt stops when the stream's L2 norm exceeds the threshold.
+        // .while_cond() repeats while its closure returns true, checked before
+        // each pass, for at most the given number of passes.
         .loop_body(Linear::new(H, H)?)
-        .while_cond(ThresholdHalt::new(100.0), 5)
-        // .until_cond() is the inverse: repeats until halt signals true.
-        // LearnedHalt has trainable parameters — it learns when to stop.
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 100.0), 5)
+        // .until_module() repeats until a condition module's output is positive,
+        // checked after each pass. LearnedHalt has trainable parameters: it
+        // learns when to stop.
         .loop_body(Linear::new(H, H)?)
-        .until_cond(LearnedHalt::new(H)?, 7)
+        .until_module(LearnedHalt::new(H)?, 7)
         .through(LogSoftmaxReduce)
         .through(Linear::new(1, H)?)
         // Split with tag_group: names each branch ("final_heads_0", "final_heads_1")

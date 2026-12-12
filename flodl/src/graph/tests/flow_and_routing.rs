@@ -63,6 +63,7 @@ fn test_unknown_port_name_errors_at_build() {
         trace_buf: None,
         named_trace_buf: None,
         loop_ports: None,
+        loop_ctl: None,
     };
     let mut nodes = IndexMap::new();
     nodes.insert("a".to_string(), mk_node("a"));
@@ -533,7 +534,7 @@ fn test_threshold_halt_batched_is_whole_batch() {
     // discover it. Per-sample halting would need masked state updates.
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .while_cond(ThresholdHalt::new(50.0), 5)
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 50.0), 5)
         .build()
         .unwrap();
 
@@ -917,7 +918,7 @@ fn test_threshold_halt_while() {
     // input [1,2] → iter1 [2,4] → iter2 [4,8] → iter3 [8,16] halt (16 > 10)
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .while_cond(ThresholdHalt::new(10.0), 20)
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 10.0), 20)
         .build()
         .unwrap();
 
@@ -941,7 +942,7 @@ fn test_threshold_halt_until() {
     //             → iter3 body [8,16] check (max=16 > 10 halt)
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .until_cond(ThresholdHalt::new(10.0), 20)
+        .until_module(ThresholdHalt::new(10.0), 20)
         .build()
         .unwrap();
 
@@ -962,7 +963,7 @@ fn test_threshold_halt_immediate() {
     // Threshold already exceeded: while should not iterate
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .while_cond(ThresholdHalt::new(0.5), 20)
+        .while_cond(|x, _| Ok(x.max()?.item()? <= 0.5), 20)
         .build()
         .unwrap();
 
@@ -978,7 +979,7 @@ fn test_threshold_halt_immediate() {
 fn test_learned_halt_parameters() {
     let graph = FlowBuilder::from(Identity)
         .loop_body(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
-        .until_cond(
+        .until_module(
             LearnedHalt::on_device(2, crate::tensor::test_device()).unwrap(),
             5,
         )
@@ -1024,7 +1025,7 @@ fn test_learned_halt_pools_batched_state() {
 fn test_learned_halt_loop_runs_batched() {
     let graph = FlowBuilder::from(Identity)
         .loop_body(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
-        .while_cond(
+        .while_module(
             LearnedHalt::on_device(2, crate::tensor::test_device()).unwrap(),
             3,
         )
@@ -1040,7 +1041,7 @@ fn test_learned_halt_loop_runs_batched() {
 fn test_loop_rejects_non_scalar_condition() {
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .while_cond(PerRowHalt, 3)
+        .while_module(PerRowHalt, 3)
         .build()
         .unwrap();
 
@@ -1058,7 +1059,7 @@ fn test_loop_until_rejects_non_scalar_condition() {
     // Both were changed to reject a per-row halt decision, so both are pinned.
     let graph = FlowBuilder::from(Identity)
         .loop_body(Doubler)
-        .until_cond(PerRowHalt, 3)
+        .until_module(PerRowHalt, 3)
         .build()
         .unwrap();
 
@@ -1075,7 +1076,7 @@ fn test_loop_until_batched_pooled_halt() {
     // The until path with a batched state and a pooling condition.
     let graph = FlowBuilder::from(Identity)
         .loop_body(Linear::on_device(2, 2, crate::tensor::test_device()).unwrap())
-        .until_cond(
+        .until_module(
             LearnedHalt::on_device(2, crate::tensor::test_device()).unwrap(),
             3,
         )

@@ -1,7 +1,7 @@
 //! Fixed-iteration feedback loop benchmark: encoder → loop(refine, N) → decoder.
 //!
 //! Same architecture as `feedback_loop` but uses `.for_n(MAX_ITER)` instead of
-//! `.until_cond()`. Both sides always run exactly MAX_ITER iterations with no
+//! `.until_module()`. Both sides always run exactly MAX_ITER iterations with no
 //! halt check and no GPU→CPU sync per iteration. This isolates pure framework
 //! overhead for looping from adaptive halt behavior.
 
