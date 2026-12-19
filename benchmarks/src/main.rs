@@ -101,6 +101,13 @@ fn main() {
         ("gated_routing",     Box::new(tier2::gated_routing::run)),
         ("iterative_refine",  Box::new(tier2::iterative_refine::run)),
         ("feedback_fixed",   Box::new(tier2::feedback_loop_fixed::run)),
+        // Loops that end on a condition, per sample, or at a depth set per step.
+        ("loop_until",         Box::new(tier2::loops::run_until)),
+        ("loop_until_heavy",   Box::new(tier2::loops::run_until_heavy)),
+        ("loop_mask",          Box::new(tier2::loops::run_mask)),
+        ("loop_mask_heavy",    Box::new(tier2::loops::run_mask_heavy)),
+        ("loop_depth",         Box::new(tier2::loops::run_depth)),
+        ("looped_transformer", Box::new(tier2::loops::run_looped_transformer)),
     ];
 
     // Three of the rows again, with the step replayed from a captured

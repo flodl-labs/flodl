@@ -90,9 +90,9 @@ pub use distributed::{
 };
 pub use graph::{
     ActiveGraphEpochIterator, ArgmaxSelector, FixedSelector, FlowBuilder, Graph,
-    GraphEpochIterator, GraphExt, LearnedHalt, LevelTiming, MapBuilder, MergeOp, ModelSnapshot,
-    NodeTiming, PathKind, Profile, ProfileSource, Reduce, Reshape, SigmoidRouter, SoftmaxRouter,
-    StateAdd, ThresholdHalt, Trend, TrendGroup, format_duration,
+    GraphEpochIterator, GraphExt, LearnedHalt, LevelTiming, LoopBuilder, MapBuilder, MergeOp,
+    ModelSnapshot, NodeTiming, PathKind, Profile, ProfileSource, Reduce, Reshape, SigmoidRouter,
+    SoftmaxRouter, StateAdd, ThresholdHalt, Trend, TrendGroup, format_duration,
 };
 pub use monitor::Monitor;
 pub use nn::{
