@@ -32,8 +32,8 @@ fn build(name: &str, params: &[Parameter]) -> Box<dyn Optimizer> {
     let lr = 1e-6;
     match name {
         "optim_sgd" => Box::new(SGD::new(params, lr, 0.9).weight_decay(1e-4)),
-        // flodl's Adam is always the fused kernel, so the `_fused` rows
-        // run the same code against PyTorch's `fused=True`.
+        // flodl's Adam picks its kernel by tensor size, so the `_fused`
+        // rows run the same code against PyTorch's `fused=True`.
         "optim_adam" | "optim_adam_fused" => Box::new(Adam::new(params, lr)),
         "optim_adamw" | "optim_adamw_fused" => Box::new(AdamW::new(params, lr, 1e-2)),
         "optim_rmsprop" => Box::new(RMSprop::new(params, lr)),

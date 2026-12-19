@@ -154,6 +154,13 @@ and flodl's. See [The PyTorch side](#the-pytorch-side).
 
 **Memory** reports peak allocated and reserved VRAM for each side.
 
+No loss is reported. The rows exist to time a step, and most train on a
+fixed set of random batches, which a model memorises: the loss then
+ends on a cliff (from about 0.1 to 0.0004 within a few epochs on
+`resnet20`), and where a run stands on it at its last epoch is rounding
+noise, the same within one framework as between two. The raw result
+files keep the value each run ended on.
+
 ### Where a step's time goes
 
 `FLODL_BENCH_PROF=1 fdl bench` adds one line per measured run, on both

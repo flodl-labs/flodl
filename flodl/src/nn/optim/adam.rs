@@ -35,8 +35,22 @@ pub enum AdamKernel {
     /// Route each tensor to the kernel that suits it, by size. On a GPU,
     /// tensors of 65,536 elements or more go to the foreach kernels while
     /// their total stays under 3.5M elements, and to the fused kernel
-    /// beyond; the thresholds were measured on an RTX 5060 Ti. Off the GPU
-    /// this is [`AdamKernel::Fused`].
+    /// beyond. Off the GPU this is [`AdamKernel::Fused`].
+    ///
+    /// The thresholds were measured on an RTX 5060 Ti and are not right
+    /// everywhere, so on a step that matters, time `Fused` and `Foreach`
+    /// once and keep the faster:
+    ///
+    /// - The crossover moves with the card. On a GTX 1060 the fused kernel
+    ///   already wins near 1M elements: twelve tensors of 262,144 step in
+    ///   1.31 ms here and 0.77 ms under `Fused`.
+    /// - Many small and mid-sized tensors with none of 65,536 elements go
+    ///   to the fused kernel, where foreach can be cheaper: on a
+    ///   ResNet-20's 59 tensors the step is 170 µs here and 102 µs under
+    ///   `Foreach` (RTX 5060 Ti), 208 and 135 µs on the GTX 1060.
+    ///
+    /// The cost of a wrong choice stayed under 0.6 ms a step in every case
+    /// measured.
     #[default]
     Auto,
     /// Always the single fused kernel.

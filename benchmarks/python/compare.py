@@ -180,6 +180,8 @@ def main():
     print(f"  [{label}, each: 3 warmup + 20 measured epochs]")
     print(f"  [time per step; delta = flodl vs PyTorch, negative is flodl faster; "
           f"a verdict needs more than {NOISE_SIGMAS:g}σ]")
+    print("  [no loss is shown: the rows train on fixed batches to time a step, and where "
+          "those are random the last loss is noise]")
     print()
 
     training = [n for n in all_names if not n.startswith(OPTIM_PREFIX)]

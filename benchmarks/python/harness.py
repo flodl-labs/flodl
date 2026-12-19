@@ -270,7 +270,6 @@ def print_result(r):
     print(f"    median:     {r['median_epoch_ms']:.1f} ms/epoch (best run)", file=sys.stderr)
     print(f"    mean:       {r['mean_epoch_ms']:.1f} ms/epoch", file=sys.stderr)
     print(f"    range:      {r['min_epoch_ms']:.1f} - {r['max_epoch_ms']:.1f} ms", file=sys.stderr)
-    print(f"    final loss: {r['final_loss']:.6f}", file=sys.stderr)
     if r["vram_mb"] is not None:
         print(f"    VRAM alloc: {r['vram_mb']:.0f} MB", file=sys.stderr)
         print(f"    VRAM rsrvd: {r['vram_reserved_mb']:.0f} MB", file=sys.stderr)

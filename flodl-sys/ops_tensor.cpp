@@ -130,8 +130,7 @@ extern "C" char* flodl_arange(double start, double end, double step,
 extern "C" char* flodl_expand(FlodlTensor t, int64_t* new_shape, int ndim,
                              FlodlTensor* result) {
     try {
-        // expand returns a view; contiguous() makes an owned copy.
-        *result = wrap(unwrap(t).expand(make_shape(new_shape, ndim)).contiguous());
+        *result = wrap(unwrap(t).expand(make_shape(new_shape, ndim)));
         return nullptr;
     } catch (const std::exception& e) {
         return make_error(e.what());

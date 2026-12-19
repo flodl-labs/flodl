@@ -284,7 +284,6 @@ pub fn print_result(r: &BenchResult) {
     eprintln!("    median:     {:.1} ms/epoch (best run)", r.median_epoch_ms);
     eprintln!("    mean:       {:.1} ms/epoch", r.mean_epoch_ms);
     eprintln!("    range:      {:.1} - {:.1} ms", r.min_epoch_ms, r.max_epoch_ms);
-    eprintln!("    final loss: {:.6}", r.final_loss);
     if let Some(vram) = r.vram_mb {
         eprintln!("    VRAM alloc: {:.0} MB", vram);
     }

@@ -39,7 +39,10 @@ impl Tensor {
         ffi_call!(flodl_transpose, self.handle, dim0, dim1)
     }
 
-    /// Broadcast to a larger shape.
+    /// Broadcast to a larger shape. Returns a view: no data is copied, and
+    /// the repeated positions share the source's memory, so an in-place
+    /// write to the result is refused. Call `contiguous()` for a copy that
+    /// can be written.
     pub fn expand(&self, shape: &[i64]) -> Result<Tensor> {
         let mut shape = shape.to_vec();
         ffi_call!(
@@ -230,7 +233,8 @@ impl Tensor {
     }
 
     /// Split tensor into pieces of `split_size` along a dimension.
-    /// The last piece may be smaller.
+    /// The last piece may be smaller. The pieces are views (they share
+    /// storage with the tensor), as with `narrow`.
     pub fn split(&self, split_size: i64, dim: i32) -> Result<Vec<Tensor>> {
         let mut results_ptr: *mut FlodlTensor = ptr::null_mut();
         let mut count: i32 = 0;
@@ -249,6 +253,7 @@ impl Tensor {
     }
 
     /// Remove a dimension by unpacking the tensor into a Vec of slices.
+    /// The slices are views (they share storage with the tensor).
     pub fn unbind(&self, dim: i32) -> Result<Vec<Tensor>> {
         let mut results_ptr: *mut FlodlTensor = ptr::null_mut();
         let mut count: i32 = 0;
@@ -270,7 +275,8 @@ impl Tensor {
         ffi_call!(flodl_contiguous, self.handle)
     }
 
-    /// Split tensor into chunks along a dimension.
+    /// Split tensor into chunks along a dimension. The chunks are views
+    /// (they share storage with the tensor), as with `narrow`.
     pub fn chunk(&self, chunks: i32, dim: i32) -> Result<Vec<Tensor>> {
         let mut results_ptr: *mut FlodlTensor = ptr::null_mut();
         let mut count: i32 = 0;
@@ -579,6 +585,41 @@ mod tests {
         assert_eq!(rows[0].to_f32_vec().unwrap(), vec![1.0, 2.0]);
         assert_eq!(rows[1].to_f32_vec().unwrap(), vec![3.0, 4.0]);
         assert_eq!(rows[2].to_f32_vec().unwrap(), vec![5.0, 6.0]);
+    }
+
+    #[test]
+    fn chunk_split_and_unbind_return_views_of_the_source() {
+        let t = Tensor::from_f32(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[3, 2], test_device()).unwrap();
+        // A write through a piece reaches the source, as with `narrow`.
+        t.chunk(3, 0).unwrap()[0].add_scalar_(10.0).unwrap();
+        t.split(1, 0).unwrap()[1].add_scalar_(20.0).unwrap();
+        t.unbind(0).unwrap()[2].add_scalar_(30.0).unwrap();
+        assert_eq!(
+            t.to_f32_vec().unwrap(),
+            vec![11.0, 12.0, 23.0, 24.0, 35.0, 36.0]
+        );
+        // A piece cut across the last dimension is not contiguous, and
+        // still reads back in order.
+        let cols = t.chunk(2, 1).unwrap();
+        assert!(!cols[1].is_contiguous());
+        assert_eq!(cols[1].to_f32_vec().unwrap(), vec![12.0, 24.0, 36.0]);
+    }
+
+    #[test]
+    fn expand_returns_a_view_and_refuses_an_in_place_write() {
+        let s = Tensor::from_f32(&[1.0, 2.0, 3.0], &[1, 3], test_device()).unwrap();
+        let e = s.expand(&[4, 3]).unwrap();
+        assert!(!e.is_contiguous());
+        // Four rows share one row of memory, so a write is ambiguous.
+        assert!(e.add_scalar_(1.0).is_err());
+        // The source shows through: the view was not a copy.
+        s.add_scalar_(1.0).unwrap();
+        assert_eq!(e.to_f32_vec().unwrap()[..3], [2.0, 3.0, 4.0]);
+        // A contiguous copy can be written.
+        let owned = e.contiguous().unwrap();
+        owned.add_scalar_(1.0).unwrap();
+        assert_eq!(owned.to_f32_vec().unwrap()[..3], [3.0, 4.0, 5.0]);
+        assert_eq!(s.to_f32_vec().unwrap(), vec![2.0, 3.0, 4.0]);
     }
 
     #[test]
