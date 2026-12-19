@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
+> Upgrading from 0.9.0? What can stop a build: `while_cond` and
+> `until_cond` take a closure returning a `bool` where they took a
+> module (the module forms are `while_module` and `until_module`). What
+> changes without a compile error: `chunk`, `split`, `unbind` and
+> `expand` return views of their source instead of copies, the bundled
+> datasets refuse an index past their end, three optimizers refuse a
+> CUDA graph capture they used to get wrong, and a seeded GPU run can
+> differ in its last bits (`Adam`'s kernel choice, `RMSNorm`). See
+> [UPGRADE.md](UPGRADE.md).
+
 ### Added
 
 - **A loop's depth is changed by tag, and read back.** `graph.set_loop_iterations("refine", 8)` sets how many passes the loop tagged `refine` may run from the next forward on, with the weights untouched: a loop trained at one depth is evaluated at another, or the depth is drawn per step. `loop_iterations` reads the budget and `loop_steps` the passes the last forward ran, which for a conditional loop is its realised depth. Each has an `_at(path)` form for a loop in a nested graph. A CUDA graph captured around the loop refuses to replay once its depth changed, where it would otherwise run the old depth silently, and a conditional loop refuses a capture with an error that says why.

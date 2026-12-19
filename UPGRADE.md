@@ -1,16 +1,24 @@
 # Upgrading floDl
 
-Five upgrades are documented here, newest first: the 0.9.0
-consensus-artifact + observability pass, the 0.8.0 multi-vendor GPU
+Six upgrades are documented here, newest first: the 0.10.0 loop
+redesign, the 0.9.0 consensus-artifact + observability pass, the 0.8.0 multi-vendor GPU
 pass, the 0.7.0 monitor record surface, the 0.6.0 process-model
 distributed rewrite, then the 0.5.0 CLI maturity pass.
 
 ---
 
-## Unreleased
+## Upgrading to floDl 0.10.0 (loops that read like loops)
 
-Changes on `main` since 0.9.0 that can affect existing code. This
-section becomes the next release's guide when it is cut.
+0.10.0 redesigns graph loops: a condition is a closure returning a
+`bool`, `while` runs while it is true, a body can leave its loop, a
+loop's depth is set by tag, a body can be a closure over its modules,
+and each sample of a batch can stop on its own pass. The rest is
+performance work that changes no API. The one compile break is in the
+loop conditions; the behaviour changes are views where four tensor
+calls returned copies, datasets that refuse an out-of-range index, and
+captures that are refused where they were wrong.
+
+### TL;DR
 
 | Change | What it costs you |
 |---|---|
@@ -20,6 +28,7 @@ section becomes the next release's guide when it is cut.
 | Step-dependent optimizers refuse a CUDA graph capture | `NAdam`, `RAdam` and `Adagrad` with `lr_decay` return an error when stepped inside `gpu_graph_capture`, where they trained on frozen coefficients before. Use `Adam` or `AdamW` there. A capture with `warmup_runs = 0` around a stateful optimizer is refused too: pass at least 1. |
 | `Adam` and `AdamW` choose their GPU kernel by tensor size | No code change. The update is the same up to float rounding, so a seeded GPU run can differ in its last bits. `.kernel(AdamKernel::Fused)` restores the previous kernel. |
 | `Tensor::chunk`, `split`, `unbind` and `expand` return views | They returned copies. Code that wrote in place to a piece (`add_`, `copy_`, `zero_`...) now writes into the source too, and the same write on an expanded tensor returns an error. Add `.copy()` where a private copy was relied on. Code that only reads the result needs no change. |
+| `GpuGraph` is no longer `UnwindSafe` | It records the loop depths a capture ran with, to refuse a replay after one changed. Only code that carries a `GpuGraph` across `std::panic::catch_unwind` is affected: wrap it in `AssertUnwindSafe`. |
 | `RMSNorm` uses libtorch's native kernel | No code change. Same formula, so a seeded run can differ in its last bits from one made before. |
 
 ---

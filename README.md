@@ -35,16 +35,14 @@ Same GPU kernels as PyTorch. No Python. No GIL. No GC. Just Rust.
 
 ---
 
-> **What's new in 0.9.0** - A run's artifact is its **consensus**: the
-> checkpoint bundle a clean end writes is the model your callbacks receive
-> and your evals score, on one device or a cluster, and a run that went
-> NaN, stopped early or lost its last checkpoint now fails. **AMD**
-> training was verified on real hardware by contributors, and the
-> **Apple GPU** is a native device the trainer picks by itself. Mixed
-> precision is a trainer setting (`bf16-mixed`, `f16-mixed`), every
-> optimizer steps in batched kernels, and `fdl ui` puts farms, launches
-> and live dashboards on one local page. floDl is now dual-licensed,
-> MIT OR Apache-2.0. Read
+> **What's new in 0.10.0** - Graph **loops read like loops**: a condition
+> is a closure returning a `bool`, `while` runs while it is true, a body
+> can leave its loop with `return it.stop(h)`, and a loop's depth is set
+> by tag between steps. A body can be a closure over its modules
+> (`loop_with`), and with a **mask condition** each sample of a batch
+> stops on its own pass. `Adam` picks its GPU kernel by tensor size, the
+> optimizers train correctly inside a captured CUDA graph, and `chunk`,
+> `split`, `unbind` and `expand` return views as PyTorch's do. Read
 > [UPGRADE.md](https://github.com/flodl-labs/flodl/blob/main/UPGRADE.md)
 > before bumping; the
 > [CHANGELOG](https://github.com/flodl-labs/flodl/blob/main/CHANGELOG.md)
