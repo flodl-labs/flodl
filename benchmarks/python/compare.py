@@ -7,9 +7,12 @@ Each benchmark internally runs multiple passes (1 warmup + N measured).
 The JSON contains the best run's median and the per-run medians for
 variance reporting.
 
-Three tables are printed, one per thing measured:
+Four tables are printed, one per thing measured:
 
-- training throughput: a full step (forward, loss, backward, optimizer);
+- training throughput: a full step (forward, loss, backward, optimizer),
+  PyTorch written the fastest way known for the row;
+- PyTorch as usually written: the same step for the rows where the usual
+  way is not the fastest one;
 - optimizer step: the optimizer's `step()` alone;
 - memory: peak allocated and reserved VRAM.
 
@@ -94,6 +97,34 @@ def time_table(title, names, python_results, rust_results, label, strip=""):
     print()
 
 
+def usual_table(names, python_results, rust_results):
+    """The rows where PyTorch's usual way of writing the step is not its
+    fastest: that usual way against flodl."""
+    rows = []
+    for name in names:
+        py, rs = python_results.get(name), rust_results.get(name)
+        usual = py.get("default") if py else None
+        if not usual or not rs or usual["arm"] == py.get("arm"):
+            continue
+        as_usual = dict(py, **usual)
+        delta, verdict = compare(as_usual, rs)
+        rows.append((name, usual["arm"], fmt_time(step_ms(as_usual)), fmt_time(step_ms(py)),
+                     fmt_time(step_ms(rs)), delta, verdict))
+    if not rows:
+        return
+    width = max(len(r[1]) for r in rows)
+    print("  PyTorch as usually written (rows where a faster way exists; "
+          "delta = flodl vs the usual way)")
+    print()
+    print(f"  {'benchmark':<18} {'usual way':<{width}} {'PyTorch':>11} {'fastest':>11} "
+          f"{'flodl':>11} {'delta':>10}   verdict")
+    print(f"  {'-' * (72 + width)}")
+    for name, arm, usual_t, best_t, rs_t, delta, verdict in rows:
+        print(f"  {name:<18} {arm:<{width}} {usual_t:>11} {best_t:>11} {rs_t:>11} "
+              f"{delta:>10}   {verdict}")
+    print()
+
+
 def memory_table(names, python_results, rust_results):
     rows = []
     for name in names:
@@ -156,6 +187,7 @@ def main():
 
     time_table("Training throughput (forward, loss, backward, optimizer step)",
                training, python_results, rust_results, "benchmark")
+    usual_table(training, python_results, rust_results)
     time_table("Optimizer step alone", optim, python_results, rust_results,
                "optimizer", strip=OPTIM_PREFIX)
     memory_table(training, python_results, rust_results)

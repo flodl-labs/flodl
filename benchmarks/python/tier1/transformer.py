@@ -53,7 +53,7 @@ class TransformerEncoder(nn.Module):
 
 def run(device, batches_per_epoch=50, batch_size=32, **kwargs):
     from attention import ARMS
-    from harness import best_arm, run_benchmark
+    from harness import ADAM_ARMS, adam, best_arm, run_benchmark
 
     batches = [
         (torch.randint(0, VOCAB, (batch_size, SEQ_LEN), device=device),
@@ -65,10 +65,19 @@ def run(device, batches_per_epoch=50, batch_size=32, **kwargs):
         # pred: [B, seq, vocab], target: [B, seq]
         return F.cross_entropy(pred.reshape(-1, VOCAB), target.reshape(-1))
 
+    # The usual way against the fastest one: the direct attention call
+    # and the fused Adam kernel each win on this row.
+    arms = {f"{ARMS[0]}, default Adam": (ARMS[0], ADAM_ARMS[0])}
+    if device.type == "cuda":
+        arms[f"{ARMS[1]}, fused Adam"] = (ARMS[1], ADAM_ARMS[1])
+    else:
+        arms[ARMS[1]] = (ARMS[1], ADAM_ARMS[0])
+
     def run_arm(arm):
-        model = TransformerEncoder(arm).to(device)
-        optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+        attention, kernel = arms[arm]
+        model = TransformerEncoder(attention).to(device)
+        optimizer = adam(kernel, model.parameters(), 1e-4, device)
         return run_benchmark("transformer", model, batches, device, optimizer,
                              loss_fn=loss_fn, **dict(kwargs))
 
-    return best_arm(ARMS, run_arm)
+    return best_arm(arms, run_arm, default=next(iter(arms)))

@@ -38,6 +38,7 @@ def main():
                     "round_medians": [],
                     "all_run_medians": [],
                     "template": r,
+                    "default_medians": [],
                     "vram_mb_max": r.get("vram_mb"),
                     "vram_reserved_mb_max": r.get("vram_reserved_mb"),
                 }
@@ -45,6 +46,8 @@ def main():
             benchmarks[name]["all_run_medians"].extend(
                 r.get("run_medians_ms", [r["median_epoch_ms"]])
             )
+            if r.get("default"):
+                benchmarks[name]["default_medians"].append(r["default"]["median_epoch_ms"])
             # Track peak VRAM across rounds
             if r.get("vram_mb") is not None:
                 prev = benchmarks[name]["vram_mb_max"]
@@ -86,6 +89,13 @@ def main():
             "vram_reserved_mb": data["vram_reserved_mb_max"],
             "rss_mb": t.get("rss_mb", 0),
         }
+        # The usual way of writing the row, where the round files kept it.
+        if data["default_medians"]:
+            merged["default"] = {
+                "arm": t["default"]["arm"],
+                "median_epoch_ms": statistics.median(data["default_medians"]),
+                "run_medians_ms": data["default_medians"],
+            }
         results.append(merged)
 
     print(json.dumps(results, indent=2))
