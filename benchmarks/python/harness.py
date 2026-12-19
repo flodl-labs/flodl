@@ -137,20 +137,47 @@ def run_benchmark(name, model, batches, device, optimizer,
                       batch_size=batches[0][0].shape[0], **kwargs)
 
 
-def best_arm(arms, run):
+def best_arm(arms, run, default=None):
     """Run `run(arm)` for each way of writing the row and return the
-    fastest result, tagged with its arm. Every arm's time is printed."""
-    best = None
+    fastest result, tagged with its arm. Every arm's time is printed.
+
+    `default` names the arm most code is written as, when one exists. Its
+    time is kept on the result, so the report can show it next to the
+    fastest one.
+    """
+    best, usual = None, None
     for arm in arms:
         print(f"    arm: {arm}", file=sys.stderr)
         result = run(arm)
         result["arm"] = arm
         per_step = result["median_epoch_ms"] / result["batches_per_epoch"]
         print(f"    arm {arm}: {per_step:.3f} ms/step", file=sys.stderr)
+        if arm == default:
+            usual = {"arm": arm, "median_epoch_ms": result["median_epoch_ms"],
+                     "run_medians_ms": result["run_medians_ms"]}
         if best is None or result["median_epoch_ms"] < best["median_epoch_ms"]:
             best = result
     print(f"    best: {best['arm']}", file=sys.stderr)
+    if usual is not None:
+        best["default"] = usual
     return best
+
+
+# PyTorch's Adam has three kernels and picks one by default (`foreach`,
+# one batched call over all tensors). On large tensors `fused=True` is
+# faster, by up to 28% of a whole step here. flodl picks per tensor by
+# size, so the rows where it matters run PyTorch both ways.
+ADAM_ARMS = ("default Adam", "fused Adam")
+
+
+def adam_arms(device):
+    """The Adam arms worth running: the fused kernel is a GPU one."""
+    return ADAM_ARMS if device.type == "cuda" else ADAM_ARMS[:1]
+
+
+def adam(arm, params, lr, device):
+    fused = arm == "fused Adam" and device.type == "cuda"
+    return torch.optim.Adam(params, lr=lr, **({"fused": True} if fused else {}))
 
 
 def run_epochs(name, run_epoch, params, device, batches_per_epoch, batch_size,

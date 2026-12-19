@@ -42,6 +42,27 @@ results:
   the final reported median is the median of those samples, with standard
   deviation across rounds
 
+### Stopping and resuming
+
+A publication run takes hours. It can be stopped with Ctrl-C and
+continued later:
+
+```bash
+fdl bench --resume latest         # or the run's directory name under runs/
+```
+
+Each framework's pass of a round is kept once it completes, so stopping
+loses at most the pass in progress. The resumed run reuses the settings
+it started with (rounds, warmup, filters), warms the GPU up again, skips
+the passes already done and writes the report when the last one
+finishes. The report says how many sessions the run took.
+
+A run is refused if the measured sources changed since it started
+(`flodl/`, `flodl-sys/` and the benchmark code, committed or not): its
+rounds would mix two versions of the code. Anything else in the
+repository may change in between. Clocks locked from the host are the
+host's to lock again before resuming.
+
 ### WSL2
 
 WSL2's `nvidia-smi` is a shim that cannot lock GPU clocks, and a lock set
@@ -112,7 +133,7 @@ directly comparable.
 
 ### Statistical reporting
 
-The comparison prints three tables, one per thing measured.
+The comparison prints four tables, one per thing measured.
 
 **Training throughput** and **optimizer step** share these columns:
 
@@ -126,6 +147,10 @@ The comparison prints three tables, one per thing measured.
 Sigma is the scaled MAD of the best-run medians (across runs, or across
 rounds with `--rounds`), with a floor of 0.5% of the PyTorch time so a
 handful of identical samples cannot make any difference look real.
+
+**PyTorch as usually written** lists the rows where the usual way of
+writing the step in PyTorch is not its fastest, with both PyTorch times
+and flodl's. See [The PyTorch side](#the-pytorch-side).
 
 **Memory** reports peak allocated and reserved VRAM for each side.
 
@@ -163,14 +188,34 @@ frameworks express naturally.
 | `conv_autoenc` | Conv2d encoder + ConvTranspose2d decoder | Transposed convolution throughput |
 | `resnet20` | ResNet-20 on 32x32 inputs, batch 64, SGD with momentum and weight decay | The launch-heavy case: 65 small tensors and a step of a few ms |
 
-PyTorch has two ways to write the attention of the `transformer` and
-`looped_transformer` rows, and each row runs both and reports the
-faster; the run prints both times. `nn.MultiheadAttention` is the usual
-one. It copies the packed query/key/value projection into a new layout
-and moves to a sequence-first layout around the attention kernel,
-copying again after it. Calling `F.scaled_dot_product_attention` on the
-projections directly skips both copies, runs 7 to 8% faster on these
-rows, and is what flodl's `MultiheadAttention` does.
+### The PyTorch side
+
+The training table compares flodl with PyTorch written the fastest way
+known for each row, so a delta there is about the frameworks. Two
+choices change a PyTorch step by more than noise, and neither is the
+one most code makes:
+
+- **The Adam kernel.** PyTorch's Adam has three and uses `foreach` by
+  default, one batched call over all parameter tensors. On large tensors
+  `fused=True` is faster: 28% of the whole step on `mlp`, 23% on
+  `residual_tower`, 5% on `transformer`. On small tensors the default
+  wins, by up to 37% (`gated_routing`). flodl's Adam picks per tensor by
+  size, so there is nothing to choose.
+- **The attention module.** `nn.MultiheadAttention` copies the packed
+  query/key/value projection into a new layout and moves to a
+  sequence-first layout around the attention kernel, copying again after
+  it. Calling `F.scaled_dot_product_attention` on the projections
+  directly skips both copies and runs 7 to 8% faster on `transformer`
+  and `looped_transformer`. flodl's `MultiheadAttention` makes the
+  direct call.
+
+The rows these touch (`mlp`, `residual_tower`, `transformer`,
+`looped_transformer`) run PyTorch both ways. The faster time goes in the
+training table; the usual way goes in the second table, against flodl,
+because it is what a user who writes `torch.optim.Adam(params)` and
+`nn.MultiheadAttention` gets. Every other Adam row was timed with each
+kernel and keeps the default, which is its fastest or within 1.5% of it,
+apart from the two `_heavy` loop rows, which run `fused=True` only.
 
 ### Tier 2 -- Graph builder patterns
 

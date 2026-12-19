@@ -20,6 +20,11 @@
 #   --tier1|--tier2    Filter benchmarks by tier
 #   --optim            Run only the optimizer-step benchmarks
 #   --bench NAME       Run a single benchmark
+#   --resume RUN       Continue an interrupted run (its directory name under
+#                      runs/, or 'latest'). Each framework's pass of a round
+#                      is kept once it completes, so stopping a run loses at
+#                      most the pass in progress. The run's own settings are
+#                      reused; the sources must be the ones it started with.
 #
 # Each benchmark internally runs 1 warmup + 3 measured runs (each with
 # 3 warmup + 20 measured epochs). The best run's median is reported.
@@ -47,6 +52,7 @@ if [ "${1:-}" = "--fdl-schema" ]; then
     "tier2":       { "type": "bool",   "description": "Run only tier-2 (graph-builder architectures)" },
     "optim":       { "type": "bool",   "description": "Run only the optimizer-step benchmarks" },
     "bench":       { "type": "string", "description": "Run a single benchmark by name" },
+    "resume":      { "type": "string", "description": "Continue an interrupted run (its directory name under runs/, or 'latest'), skipping the passes it already finished" },
     "promote":     { "type": "string", "description": "Copy a finished run (its directory name under runs/, or 'latest') into published/, where results are committed. Runs nothing" }
   }
 }
@@ -72,6 +78,7 @@ PUBLISHED_DIR="$SCRIPT_DIR/published"
 KEEP_RUNS=10
 OUTPUT_FILE=""
 PROMOTE=""
+RESUME=""
 PASS_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -108,6 +115,10 @@ while [ $# -gt 0 ]; do
             OUTPUT_FILE="${2:?--output requires a file path}"
             # resolve relative paths against workspace root
             [[ "$OUTPUT_FILE" != /* ]] && OUTPUT_FILE="$WORKSPACE/$OUTPUT_FILE"
+            shift 2
+            ;;
+        --resume)
+            RESUME="${2:?--resume requires a run name or 'latest'}"
             shift 2
             ;;
         --promote)
@@ -164,6 +175,55 @@ if [ -n "$PROMOTE" ]; then
     echo "=== Promoted $(basename "$SRC") to $DEST ==="
     echo "    commit that directory to publish the raw data with the results"
     exit 0
+fi
+
+# What a run measures: the sources both sides are built from, committed
+# or not. A resumed run must be measuring the same ones; a change
+# elsewhere in the repository (documentation, another crate) is not one.
+MEASURED=(flodl flodl-sys benchmarks/src benchmarks/python benchmarks/Cargo.toml benchmarks/run.sh)
+source_id() {
+    {
+        for path in "${MEASURED[@]}"; do
+            git -C "$WORKSPACE" rev-parse "HEAD:$path" 2>/dev/null || echo unknown
+        done
+        git -C "$WORKSPACE" diff HEAD -- "${MEASURED[@]}" 2>/dev/null
+        git -C "$WORKSPACE" ls-files --others --exclude-standard -- "${MEASURED[@]}" 2>/dev/null
+    } | cksum | tr ' ' '-'
+}
+
+# --- Resume an interrupted run: take its directory and its settings ---
+RUN_DIR=""
+if [ -n "$RESUME" ]; then
+    if [ "$RESUME" = "latest" ]; then
+        RUN_DIR=$(ls -1d "$RUNS_DIR"/*/ 2>/dev/null | sort | tail -1 || true)
+        RUN_DIR="${RUN_DIR%/}"
+    else
+        RUN_DIR="$RUNS_DIR/$RESUME"
+    fi
+    if [ -z "$RUN_DIR" ] || [ ! -f "$RUN_DIR/run.conf" ]; then
+        echo "ERROR: no run to resume (looked for ${RUN_DIR:-a run under $RUNS_DIR}/run.conf)" >&2
+        exit 1
+    fi
+    if [ -f "$RUN_DIR/report.txt" ]; then
+        echo "ERROR: $(basename "$RUN_DIR") already finished; its report is $RUN_DIR/report.txt" >&2
+        exit 1
+    fi
+    PASS_ARGS=()
+    RUN_SOURCE=""
+    while IFS='=' read -r key value; do
+        if [ "$key" = "rounds" ]; then ROUNDS="$value"; fi
+        if [ "$key" = "cpu" ]; then CPU_MODE="$value"; fi
+        if [ "$key" = "warmup_secs" ]; then WARMUP_SECS="$value"; fi
+        if [ "$key" = "lock_clocks" ] && [ -z "$LOCK_CLOCKS" ]; then LOCK_CLOCKS="$value"; fi
+        if [ "$key" = "source" ]; then RUN_SOURCE="$value"; fi
+        if [ "$key" = "arg" ]; then PASS_ARGS+=("$value"); fi
+    done < "$RUN_DIR/run.conf"
+    if [ "$RUN_SOURCE" != "$(source_id)" ]; then
+        echo "ERROR: the sources changed since $(basename "$RUN_DIR") started; its rounds" >&2
+        echo "       would mix two versions of the code. Start a new run instead." >&2
+        exit 1
+    fi
+    echo "=== Resuming $(basename "$RUN_DIR") ==="
 fi
 
 # PyTorch runs on the libraries its own wheel ships. The image's
@@ -299,35 +359,67 @@ else:
 fi
 
 # --- Per-run directory (in workspace so it survives container exit) ---
-RUN_DIR="$RUNS_DIR/$(date +%Y-%m-%d-%H-%M-%S)"
+if [ -z "$RUN_DIR" ]; then
+    RUN_DIR="$RUNS_DIR/$(date +%Y-%m-%d-%H-%M-%S)"
+    mkdir -p "$RUN_DIR"
+    # The settings a resumed run takes back.
+    {
+        echo "rounds=$ROUNDS"
+        echo "cpu=$CPU_MODE"
+        echo "warmup_secs=$WARMUP_SECS"
+        echo "lock_clocks=$LOCK_CLOCKS"
+        echo "source=$(source_id)"
+        for arg in "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}"; do
+            echo "arg=$arg"
+        done
+    } > "$RUN_DIR/run.conf"
+fi
 ROUND_DIR="$RUN_DIR/rounds"
 mkdir -p "$ROUND_DIR"
+date -u +"%Y-%m-%d %H:%M UTC" >> "$RUN_DIR/sessions.log"
+SESSIONS=$(wc -l < "$RUN_DIR/sessions.log" | tr -d ' ')
 echo "=== Run data: $RUN_DIR ==="
 echo ""
 
 # --- Interleaved rounds ---
 # Alternate which framework runs first each round to eliminate systematic
 # thermal/cache bias. Odd rounds: Rust first. Even rounds: Python first.
+# A pass writes to a .part file and takes its name when it completes, so
+# an interrupted pass leaves nothing a resumed run would count.
 run_rust_round() {
+    local out="$ROUND_DIR/flodl_r${1}.json"
+    if [ -s "$out" ]; then
+        echo "--- flodl (Rust) round $1: done in an earlier session ---"
+        echo ""
+        return 0
+    fi
     echo "--- flodl (Rust) round $1 ---"
     "$SCRIPT_DIR/target/release/flodl-bench" --json \
         "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" \
-        > "$ROUND_DIR/flodl_r${1}.json" 2>/dev/stderr
+        > "$out.part" 2>/dev/stderr
+    mv "$out.part" "$out"
     echo ""
 }
 
 run_python_round() {
+    local out="$ROUND_DIR/pytorch_r${1}.json"
+    if [ -s "$out" ]; then
+        echo "--- PyTorch (Python) round $1: done in an earlier session ---"
+        echo ""
+        return 0
+    fi
     echo "--- PyTorch (Python) round $1 ---"
     cd "$SCRIPT_DIR/python"
     if [ "$CPU_MODE" -eq 1 ]; then
         CUDA_VISIBLE_DEVICES="" pytorch run_all.py --json \
             "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" \
-            > "$ROUND_DIR/pytorch_r${1}.json" 2>/dev/stderr
+            > "$out.part" 2>/dev/stderr
     else
         pytorch run_all.py --json \
             "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" \
-            > "$ROUND_DIR/pytorch_r${1}.json" 2>/dev/stderr
+            > "$out.part" 2>/dev/stderr
     fi
+    mv "$out.part" "$out"
     echo ""
 }
 
@@ -409,6 +501,7 @@ fi
     echo "$GPU_INFO"
     [ -n "$BLAS_INFO" ] && echo "$BLAS_INFO"
     echo "Rounds:   $ROUNDS | Warmup: ${WARMUP_SECS}s"
+    [ "$SESSIONS" -gt 1 ] && echo "Sessions: $SESSIONS (the run was stopped and resumed)"
     echo ""
     echo "$COMPARISON_HEADER"
     python3 compare.py "$RUN_DIR/flodl.json" "$RUN_DIR/pytorch.json"

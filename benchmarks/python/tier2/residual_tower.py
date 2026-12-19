@@ -41,10 +41,7 @@ class ResidualTower(nn.Module):
 def run(device, batches_per_epoch=50, batch_size=256, **kwargs):
     import sys
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
-    from harness import run_benchmark
-
-    model = ResidualTower().to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    from harness import ADAM_ARMS, adam, adam_arms, best_arm, run_benchmark
 
     batches = [
         (torch.randn(batch_size, DIM, device=device),
@@ -52,4 +49,9 @@ def run(device, batches_per_epoch=50, batch_size=256, **kwargs):
         for _ in range(batches_per_epoch)
     ]
 
-    return run_benchmark("residual_tower", model, batches, device, optimizer, **kwargs)
+    def run_arm(arm):
+        model = ResidualTower().to(device)
+        optimizer = adam(arm, model.parameters(), 1e-3, device)
+        return run_benchmark("residual_tower", model, batches, device, optimizer, **dict(kwargs))
+
+    return best_arm(adam_arms(device), run_arm, default=ADAM_ARMS[0])

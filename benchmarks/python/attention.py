@@ -12,7 +12,7 @@ the faster, as the mask rows do with their two.
 import torch.nn as nn
 import torch.nn.functional as F
 
-ARMS = ("module", "direct")
+ARMS = ("nn.MultiheadAttention", "direct attention")
 
 
 class ModuleAttention(nn.Module):
@@ -42,4 +42,4 @@ class DirectAttention(nn.Module):
 
 
 def self_attention(arm, dim, heads):
-    return {"module": ModuleAttention, "direct": DirectAttention}[arm](dim, heads)
+    return (ModuleAttention if arm == ARMS[0] else DirectAttention)(dim, heads)

@@ -34,13 +34,7 @@ class MLP(nn.Module):
 def run(device, batches_per_epoch=50, batch_size=256, captured=False, **kwargs):
     import sys
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
-    from harness import GRAPH_ADAM, run_benchmark
-
-    model = MLP().to(device)
-    # The captured row takes PyTorch's faster kernel for these large
-    # tensors; the eager row keeps the default a user gets.
-    graph_adam = {**GRAPH_ADAM, "fused": True}
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, **(graph_adam if captured else {}))
+    from harness import ADAM_ARMS, GRAPH_ADAM, adam, adam_arms, best_arm, run_benchmark
 
     batches = [
         (torch.randn(batch_size, DIM, device=device),
@@ -48,5 +42,16 @@ def run(device, batches_per_epoch=50, batch_size=256, captured=False, **kwargs):
         for _ in range(batches_per_epoch)
     ]
 
-    name = "mlp_graph" if captured else "mlp"
-    return run_benchmark(name, model, batches, device, optimizer, captured=captured, **kwargs)
+    if captured:
+        # PyTorch's faster kernel for these large tensors.
+        model = MLP().to(device)
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, **GRAPH_ADAM, fused=True)
+        return run_benchmark("mlp_graph", model, batches, device, optimizer,
+                             captured=True, **kwargs)
+
+    def run_arm(arm):
+        model = MLP().to(device)
+        optimizer = adam(arm, model.parameters(), 1e-3, device)
+        return run_benchmark("mlp", model, batches, device, optimizer, **dict(kwargs))
+
+    return best_arm(adam_arms(device), run_arm, default=ADAM_ARMS[0])

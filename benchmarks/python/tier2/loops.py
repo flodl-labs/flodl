@@ -237,4 +237,4 @@ def run_looped_transformer(device, batches_per_epoch=10, batch_size=64, **kwargs
                                   device, batches_per_epoch=batches_per_epoch,
                                   batch_size=batch_size, **dict(kwargs))
 
-    return harness.best_arm(ARMS, run)
+    return harness.best_arm(ARMS, run, default=ARMS[0])
