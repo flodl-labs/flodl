@@ -244,7 +244,7 @@ else
 fi
 echo "    rounds: $ROUNDS"
 echo "    warmup: ${WARMUP_SECS}s"
-[ -n "$LOCK_CLOCKS" ] && echo "    clocks: locked at ${LOCK_CLOCKS} MHz"
+[ -n "$LOCK_CLOCKS" ] && echo "    clocks: ${LOCK_CLOCKS} MHz asked for"
 echo ""
 
 # --- Build ---
@@ -288,10 +288,12 @@ if [ -z "$LOCK_CLOCKS" ] && [ "$CPU_MODE" -eq 0 ] && [ "$IS_WSL" -eq 0 ] \
     DETECTED=$(nvidia-smi --query-gpu=clocks.default_applications.graphics \
         --format=csv,noheader 2>/dev/null | grep -oP '\d+' | head -1 || true)
 
-    # Fallback: parse "Default Applications Clocks" from verbose output
+    # Fallback: the "Default Applications Clocks" block of the verbose
+    # output. Only the line under that heading: the blocks are not
+    # separated, and reading on reaches the card's maximum clock.
     if [ -z "$DETECTED" ]; then
         DETECTED=$(nvidia-smi -q -d CLOCK 2>/dev/null \
-            | sed -n '/Default Applications Clocks/,/^$/p' \
+            | sed -n '/Default Applications Clocks/{n;p;}' \
             | grep -i 'Graphics' | grep -oP '\d+' | head -1 || true)
     fi
 
@@ -322,6 +324,25 @@ cleanup_clocks() {
 }
 trap cleanup_clocks EXIT
 
+# Whether the idle card sits at the given frequency: five readings half a
+# second apart, all within 1% of it. An unlocked card drops to a fraction
+# of its clock when idle, so this tells a lock from a card that is busy.
+CLOCK_READINGS=""
+clocks_held_at() {
+    local want="$1" got i
+    CLOCK_READINGS=""
+    for i in 1 2 3 4 5; do
+        got=$(nvidia-smi --query-gpu=clocks.gr --format=csv,noheader,nounits 2>/dev/null \
+            | head -1 | grep -oE '[0-9]+' | head -1 || true)
+        CLOCK_READINGS="$CLOCK_READINGS${got:-?} "
+        if [ -z "$got" ] || [ $((got * 100)) -lt $((want * 99)) ] || [ $((got * 100)) -gt $((want * 101)) ]; then
+            return 1
+        fi
+        sleep 0.5
+    done
+    return 0
+}
+
 if [ -n "$LOCK_CLOCKS" ] && [ "$CPU_MODE" -eq 0 ]; then
     if [ "$IS_WSL" -eq 1 ]; then
         echo "=== GPU clocks managed by host (${LOCK_CLOCKS} MHz) ==="
@@ -330,8 +351,16 @@ if [ -n "$LOCK_CLOCKS" ] && [ "$CPU_MODE" -eq 0 ]; then
         echo "=== Locking GPU clocks to ${LOCK_CLOCKS} MHz ==="
         if nvidia-smi -lgc "$LOCK_CLOCKS","$LOCK_CLOCKS" 2>&1; then
             CLOCKS_LOCKED=1
+        elif clocks_held_at "$LOCK_CLOCKS"; then
+            # Locking takes root, which a container user does not have. A
+            # lock set on the host shows as a clock that stays at the
+            # frequency while the card is idle.
+            echo "=== GPU clocks already held at ${LOCK_CLOCKS} MHz (locked on the host) ==="
+            CLOCKS_EXTERNAL=1
         else
-            echo "WARNING: Could not lock GPU clocks. Results may show higher variance."
+            echo "WARNING: Could not lock GPU clocks, and they are not held at ${LOCK_CLOCKS} MHz"
+            echo "         (idle readings: ${CLOCK_READINGS:-none}). Results may show higher variance."
+            echo "         To lock them, on the host: sudo nvidia-smi -lgc ${LOCK_CLOCKS},${LOCK_CLOCKS}"
         fi
     fi
     echo ""
@@ -376,7 +405,12 @@ if [ -z "$RUN_DIR" ]; then
 fi
 ROUND_DIR="$RUN_DIR/rounds"
 mkdir -p "$ROUND_DIR"
-date -u +"%Y-%m-%d %H:%M UTC" >> "$RUN_DIR/sessions.log"
+if [ "$CLOCKS_LOCKED" -eq 1 ] || [ "$CLOCKS_EXTERNAL" -eq 1 ]; then
+    SESSION_CLOCKS="locked"
+else
+    SESSION_CLOCKS="unlocked"
+fi
+echo "$(date -u +"%Y-%m-%d %H:%M UTC") clocks=$SESSION_CLOCKS" >> "$RUN_DIR/sessions.log"
 SESSIONS=$(wc -l < "$RUN_DIR/sessions.log" | tr -d ' ')
 echo "=== Run data: $RUN_DIR ==="
 echo ""
@@ -480,7 +514,10 @@ if [ "$CPU_MODE" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
     CUDA_VERSION=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | xargs)
     CUDA_RT=$(pytorch -c "import torch; print(torch.version.cuda)" 2>/dev/null || echo "unknown")
     GPU_INFO="GPU:      $GPU_NAME | Driver $DRIVER_VERSION | CUDA $CUDA_RT"
-    if [ "$CLOCKS_LOCKED" -eq 1 ]; then
+    # A run is reported as locked when every one of its sessions was.
+    if grep -q 'clocks=unlocked' "$RUN_DIR/sessions.log"; then
+        :
+    elif [ "$CLOCKS_LOCKED" -eq 1 ]; then
         GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz"
     elif [ "$CLOCKS_EXTERNAL" -eq 1 ]; then
         GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz (host)"
