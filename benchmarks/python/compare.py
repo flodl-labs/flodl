@@ -39,6 +39,11 @@ NOISE_FLOOR = 0.005
 OPTIM_PREFIX = "optim_"
 
 
+def name_width(names):
+    """Width of the name column: the longest name, and never under 18."""
+    return max([18] + [len(n) for n in names])
+
+
 def scaled_mad(values):
     """Median Absolute Deviation scaled to be σ-equivalent (× 1.4826)."""
     med = statistics.median(values)
@@ -80,10 +85,11 @@ def compare(py, rs):
 def time_table(title, names, python_results, rust_results, label, strip=""):
     if not names:
         return
+    w = name_width(n[len(strip):] if strip and n.startswith(strip) else n for n in names)
     print(f"  {title}")
     print()
-    print(f"  {label:<18} {'tensors':>8} {'PyTorch':>11} {'flodl':>11} {'delta':>10}   verdict")
-    print(f"  {'-' * 78}")
+    print(f"  {label:<{w}} {'tensors':>8} {'PyTorch':>11} {'flodl':>11} {'delta':>10}   verdict")
+    print(f"  {'-' * (60 + w)}")
     for name in names:
         py, rs = python_results.get(name), rust_results.get(name)
         one = rs or py
@@ -93,7 +99,7 @@ def time_table(title, names, python_results, rust_results, label, strip=""):
         rs_t = fmt_time(step_ms(rs)) if rs else "—"
         delta, verdict = compare(py, rs) if py and rs else ("—", "—")
         shown = name[len(strip):] if strip and name.startswith(strip) else name
-        print(f"  {shown:<18} {tensors:>8} {py_t:>11} {rs_t:>11} {delta:>10}   {verdict}")
+        print(f"  {shown:<{w}} {tensors:>8} {py_t:>11} {rs_t:>11} {delta:>10}   {verdict}")
     print()
 
 
@@ -113,14 +119,15 @@ def usual_table(names, python_results, rust_results):
     if not rows:
         return
     width = max(len(r[1]) for r in rows)
+    w = name_width(r[0] for r in rows)
     print("  PyTorch as usually written (rows where a faster way exists; "
           "delta = flodl vs the usual way)")
     print()
-    print(f"  {'benchmark':<18} {'usual way':<{width}} {'PyTorch':>11} {'fastest':>11} "
+    print(f"  {'benchmark':<{w}} {'usual way':<{width}} {'PyTorch':>11} {'fastest':>11} "
           f"{'flodl':>11} {'delta':>10}   verdict")
-    print(f"  {'-' * (72 + width)}")
+    print(f"  {'-' * (54 + w + width)}")
     for name, arm, usual_t, best_t, rs_t, delta, verdict in rows:
-        print(f"  {name:<18} {arm:<{width}} {usual_t:>11} {best_t:>11} {rs_t:>11} "
+        print(f"  {name:<{w}} {arm:<{width}} {usual_t:>11} {best_t:>11} {rs_t:>11} "
               f"{delta:>10}   {verdict}")
     print()
 
@@ -139,12 +146,13 @@ def memory_table(names, python_results, rust_results):
                      mb(py, "vram_reserved_mb"), mb(rs, "vram_reserved_mb")))
     if not rows:
         return
+    w = name_width(r[0] for r in rows)
     print("  Memory (peak VRAM)")
     print()
-    print(f"  {'benchmark':<18} {'Py alloc':>10} {'Rs alloc':>10} {'Py rsrvd':>10} {'Rs rsrvd':>10}")
-    print(f"  {'-' * 62}")
+    print(f"  {'benchmark':<{w}} {'Py alloc':>10} {'Rs alloc':>10} {'Py rsrvd':>10} {'Rs rsrvd':>10}")
+    print(f"  {'-' * (44 + w)}")
     for row in rows:
-        print(f"  {row[0]:<18} {row[1]:>10} {row[2]:>10} {row[3]:>10} {row[4]:>10}")
+        print(f"  {row[0]:<{w}} {row[1]:>10} {row[2]:>10} {row[3]:>10} {row[4]:>10}")
     print()
 
 

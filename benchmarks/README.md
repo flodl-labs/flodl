@@ -61,7 +61,25 @@ A run is refused if the measured sources changed since it started
 (`flodl/`, `flodl-sys/` and the benchmark code, committed or not): its
 rounds would mix two versions of the code. Anything else in the
 repository may change in between. Clocks locked from the host are the
-host's to lock again before resuming.
+host's to lock again before resuming, and the report says the clocks
+were locked only when they were in every session.
+
+### Locking the clocks
+
+Locking takes root, and the run's container works as your own user, so
+on Linux the lock is set on the host and the run checks it:
+
+```bash
+sudo nvidia-smi -lgc 3090,3090        # lock, on the host
+fdl bench publish --lock-clocks 3090
+sudo nvidia-smi -rgc                  # unlock, when done
+```
+
+Before it warms up, the run reads the card's clock a few times while it
+is idle. A locked card stays at its frequency; an unlocked one drops to
+a fraction of it. When the readings match `--lock-clocks`, the report
+records the lock. When they do not, the run says so, prints what it
+read, and continues unlocked.
 
 ### WSL2
 
