@@ -19,6 +19,7 @@ section becomes the next release's guide when it is cut.
 | The bundled datasets refuse an index past their end | `Mnist`, `Cifar10`, `Shakespeare` and `TokenShards` returned sample `index % len` for an out-of-range index. They now return an error. Code that cycled a dataset by indexing past its end wraps the index itself: `ds.get_batch(&[i % ds.len()])`. |
 | Step-dependent optimizers refuse a CUDA graph capture | `NAdam`, `RAdam` and `Adagrad` with `lr_decay` return an error when stepped inside `gpu_graph_capture`, where they trained on frozen coefficients before. Use `Adam` or `AdamW` there. A capture with `warmup_runs = 0` around a stateful optimizer is refused too: pass at least 1. |
 | `Adam` and `AdamW` choose their GPU kernel by tensor size | No code change. The update is the same up to float rounding, so a seeded GPU run can differ in its last bits. `.kernel(AdamKernel::Fused)` restores the previous kernel. |
+| `Tensor::chunk`, `split`, `unbind` and `expand` return views | They returned copies. Code that wrote in place to a piece (`add_`, `copy_`, `zero_`...) now writes into the source too, and the same write on an expanded tensor returns an error. Add `.copy()` where a private copy was relied on. Code that only reads the result needs no change. |
 | `RMSNorm` uses libtorch's native kernel | No code change. Same formula, so a seeded run can differ in its last bits from one made before. |
 
 ---

@@ -140,6 +140,7 @@ impl LoopBuilder {
     /// instead of running every row and discarding the finished ones.
     ///
     /// ```ignore
+    /// # flow
     /// .loop_body(refine)
     /// .compact()
     /// .until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
@@ -179,6 +180,7 @@ impl LoopBuilder {
     /// body may never run. At most `max_iter` passes.
     ///
     /// ```ignore
+    /// # flow
     /// .loop_body(body)
     /// .while_cond(|x, it| Ok(x.max()?.item()? < it.tagged("limit")?.item()?), 20)
     /// .using(&["limit"])
@@ -261,6 +263,7 @@ impl LoopBuilder {
     /// never read back to the host:
     ///
     /// ```ignore
+    /// # flow
     /// .loop_body(refine)
     /// .until_mask(|x, _| x.data().max_dim(-1, false)?.gt_scalar(25.0), 20)
     /// ```

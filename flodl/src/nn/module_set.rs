@@ -15,6 +15,7 @@ use super::Module;
 /// them back to the closure as its first argument:
 ///
 /// ```ignore
+/// # flow
 /// .loop_with((block, norm, head), |(block, norm, head), x, it| {
 ///     let h = block.forward(x)?;
 ///     it.publish("logits", head.forward(&norm.forward(&h)?)?);

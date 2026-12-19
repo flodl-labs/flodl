@@ -805,15 +805,12 @@ extern "C" char* flodl_chunk(FlodlTensor t, int chunks, int dim,
                              FlodlTensor** results, int* count) {
     try {
         auto chunks_vec = torch::chunk(unwrap(t), chunks, dim);
-        std::vector<torch::Tensor> contig;
-        contig.reserve(chunks_vec.size());
-        for (auto& c : chunks_vec) { contig.push_back(c.contiguous()); }
-        FlodlTensor* arr = wrap_list(contig);
+        FlodlTensor* arr = wrap_list(chunks_vec);
         if (!arr) {
             return make_error("flodl_chunk: malloc failed");
         }
         *results = arr;
-        *count = (int)contig.size();
+        *count = (int)chunks_vec.size();
         return nullptr;
     } catch (const std::exception& e) {
         return make_error(e.what());
@@ -925,15 +922,12 @@ extern "C" char* flodl_split(FlodlTensor t, int64_t split_size, int dim,
                               FlodlTensor** results, int* count) {
     try {
         auto splits = torch::split(unwrap(t), split_size, dim);
-        std::vector<torch::Tensor> contig;
-        contig.reserve(splits.size());
-        for (auto& s : splits) { contig.push_back(s.contiguous()); }
-        FlodlTensor* arr = wrap_list(contig);
+        FlodlTensor* arr = wrap_list(splits);
         if (!arr) {
             return make_error("flodl_split: malloc failed");
         }
         *results = arr;
-        *count = (int)contig.size();
+        *count = (int)splits.size();
         return nullptr;
     } catch (const std::exception& e) {
         return make_error(e.what());
@@ -946,15 +940,12 @@ extern "C" char* flodl_unbind(FlodlTensor t, int dim,
                                FlodlTensor** results, int* count) {
     try {
         auto slices = torch::unbind(unwrap(t), dim);
-        std::vector<torch::Tensor> contig;
-        contig.reserve(slices.size());
-        for (auto& s : slices) { contig.push_back(s.contiguous()); }
-        FlodlTensor* arr = wrap_list(contig);
+        FlodlTensor* arr = wrap_list(slices);
         if (!arr) {
             return make_error("flodl_unbind: malloc failed");
         }
         *results = arr;
-        *count = (int)contig.size();
+        *count = (int)slices.size();
         return nullptr;
     } catch (const std::exception& e) {
         return make_error(e.what());
