@@ -188,6 +188,9 @@ source_id() {
         done
         git -C "$WORKSPACE" diff HEAD -- "${MEASURED[@]}" 2>/dev/null
         git -C "$WORKSPACE" ls-files --others --exclude-standard -- "${MEASURED[@]}" 2>/dev/null
+        # The lock is ignored by git, and it decides which dependency
+        # versions the Rust side is built from.
+        cksum 2>/dev/null < "$WORKSPACE/benchmarks/Cargo.lock" || echo no-lock
     } | cksum | tr ' ' '-'
 }
 

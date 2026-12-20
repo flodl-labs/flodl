@@ -673,9 +673,10 @@ pub(crate) fn print_usage() {
     println!("COMMANDS:");
     println!("    setup              Interactive guided setup");
     println!("    libtorch           Manage libtorch installations");
-    println!("    cargo              Report / reclaim cargo's on-disk footprint");
+    println!("    cargo              Cargo housekeeping: disk footprint and lockfiles");
     println!("        target         Compiled artifacts (--clear = recompute, offline)");
     println!("        cache          Registry caches (--clear = re-download, online)");
+    println!("        update         Refresh every lockfile in the project");
     println!("    init <name>        Scaffold a new floDl project");
     println!("        --docker       Generate Docker-based scaffold (libtorch baked in)");
     println!("    add <target>       Add a flodl ecosystem crate (currently: flodl-hf)");

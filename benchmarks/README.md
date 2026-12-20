@@ -58,7 +58,8 @@ the passes already done and writes the report when the last one
 finishes. The report says how many sessions the run took.
 
 A run is refused if the measured sources changed since it started
-(`flodl/`, `flodl-sys/` and the benchmark code, committed or not): its
+(`flodl/`, `flodl-sys/`, the benchmark code, committed or not, and
+`benchmarks/Cargo.lock`, which pins the dependencies): its
 rounds would mix two versions of the code. Anything else in the
 repository may change in between. Clocks locked from the host are the
 host's to lock again before resuming, and the report says the clocks

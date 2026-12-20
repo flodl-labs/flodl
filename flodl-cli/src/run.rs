@@ -894,7 +894,7 @@ pub fn resolve_docker_service(name: &str, project_root: &Path) -> String {
 ///
 /// One subprocess, and only on the AMD path -- an NVIDIA host never pays
 /// for it.
-fn compose_has_service(service: &str, project_root: &Path) -> bool {
+pub(crate) fn compose_has_service(service: &str, project_root: &Path) -> bool {
     std::process::Command::new("docker")
         .args(["compose", "config", "--services"])
         .current_dir(project_root)

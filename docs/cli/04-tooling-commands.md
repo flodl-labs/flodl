@@ -95,6 +95,7 @@ fdl cargo target           # compiled-artifact tier only
 fdl cargo target --clear   # reclaim it (cost: recompute, no network)
 fdl cargo cache --clear    # reclaim registry caches (cost: re-download)
 fdl cargo --json           # machine-readable report
+fdl cargo update           # refresh every lockfile (see below)
 ```
 
 Two tiers, split by what getting the bytes back costs:
@@ -122,6 +123,25 @@ clear says so). `fdl install --dev` is unaffected: it links to
 `~/.cargo/bin/fdl`, which is outside the tree. A hand-made link, such as
 a cluster host pointing `fdl` at a shared checkout's
 `target/release/fdl`, does need the rebuild.
+
+### `fdl cargo update`
+
+Refresh every lockfile in the project in one go. A workspace has one
+lock at its root, but a crate outside the workspace (an `exclude` entry,
+such as a benchmark crate) keeps its own, and those drift apart: one is
+updated, the others still pin what was current months ago, including
+versions that have since been yanked.
+
+```bash
+fdl cargo update             # cargo update on every lock
+fdl cargo update --dry-run   # show what would move, write nothing
+```
+
+It covers the root `Cargo.toml` and every top-level directory that holds
+both a `Cargo.toml` and a `Cargo.lock`. In a project with a `dev` compose
+service it runs in that container, on the toolchain the builds use;
+otherwise it uses the host's cargo. Every lock is attempted, and one
+failure fails the command.
 
 ## `fdl completions` / `fdl autocomplete`
 
