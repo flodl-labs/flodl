@@ -14,6 +14,7 @@ Rounds:   10 | Warmup: 15s
 
   [best-of-3, 10 rounds, each: 3 warmup + 20 measured epochs]
   [time per step; delta = flodl vs PyTorch, negative is flodl faster; a verdict needs more than 2σ]
+  [σ is the spread of the delta across rounds, each round giving one back-to-back pair]
   [no loss is shown: the rows train on fixed batches to time a step, and where those are random the last loss is noise]
 
   Training throughput (forward, loss, backward, optimizer step)
@@ -22,20 +23,20 @@ Rounds:   10 | Warmup: 15s
   ---------------------------------------------------------------------------------
   mlp                         18     3.80 ms     3.79 ms     -0% ±0   within noise
   convnet                     22    25.62 ms    25.59 ms     -0% ±0   within noise
-  gru_seq                      6     6.74 ms     6.76 ms     +0% ±1   within noise
+  gru_seq                      6     6.74 ms     6.76 ms     +0% ±0   within noise
   transformer                 68    42.91 ms    43.00 ms     +0% ±0   within noise
   lstm_seq                    10     7.87 ms     7.85 ms     -0% ±0   within noise
   conv_autoenc                30     7.59 ms     7.49 ms     -1% ±0   flodl faster
   resnet20                    65     3.49 ms     3.45 ms     -1% ±1   flodl faster
   residual_tower              52     4.19 ms     4.20 ms     +0% ±0   within noise
   gated_routing               38     1.07 ms     1.05 ms     -2% ±1   within noise
-  iterative_refine            10     2.31 ms     2.29 ms     -1% ±1   within noise
+  iterative_refine            10     2.31 ms     2.29 ms     -1% ±0   within noise
   feedback_fixed              10    960.7 µs    753.0 µs    -22% ±5   flodl faster
-  loop_until                  10     1.32 ms     1.02 ms    -23% ±3   flodl faster
+  loop_until                  10     1.32 ms     1.02 ms    -23% ±5   flodl faster
   loop_until_heavy            18    22.55 ms    22.53 ms     -0% ±0   within noise
   loop_mask                   10     2.09 ms     1.78 ms    -15% ±1   flodl faster
   loop_mask_heavy             18    27.82 ms    27.89 ms     +0% ±0   within noise
-  loop_depth                  10     1.08 ms    754.4 µs    -30% ±5   flodl faster
+  loop_depth                  10     1.08 ms    754.4 µs    -30% ±2   flodl faster
   looped_transformer          21    15.89 ms    16.04 ms     +1% ±0   within noise
   mlp_graph                   18     3.76 ms     3.76 ms     +0% ±1   within noise
   gated_routing_graph         38     1.13 ms     1.11 ms     -2% ±0   flodl faster
@@ -43,8 +44,8 @@ Rounds:   10 | Warmup: 15s
   cifar_static                65     6.84 ms     6.75 ms     -1% ±0   flodl faster
   cifar_resident              65     7.01 ms     6.85 ms     -2% ±0   flodl faster
   cifar_streaming             65     7.03 ms     6.91 ms     -2% ±0   flodl faster
-  cifar_light_static           6    294.2 µs    234.1 µs   -20% ±13   within noise
-  cifar_light_resident         6    502.4 µs    314.3 µs   -37% ±12   flodl faster
+  cifar_light_static           6    294.2 µs    234.1 µs    -20% ±4   flodl faster
+  cifar_light_resident         6    502.4 µs    314.3 µs    -37% ±6   flodl faster
   cifar_light_streaming        6    973.5 µs    461.8 µs    -53% ±1   flodl faster
   loader_resident              6    101.4 µs    101.8 µs     +0% ±1   within noise
   loader_streaming             6    861.7 µs    398.3 µs    -54% ±1   flodl faster
@@ -69,8 +70,8 @@ Rounds:   10 | Warmup: 15s
   adamw_fused              65    207.8 µs    207.1 µs     -0% ±0   within noise
   rmsprop                  65    182.1 µs    103.2 µs    -43% ±0   flodl faster
   adagrad                  65    247.6 µs     97.7 µs    -61% ±0   flodl faster
-  nadam                    65    428.5 µs    134.2 µs    -69% ±1   flodl faster
-  radam                    65    336.1 µs    115.8 µs    -66% ±1   flodl faster
+  nadam                    65    428.5 µs    134.2 µs    -69% ±0   flodl faster
+  radam                    65    336.1 µs    115.8 µs    -66% ±0   flodl faster
 
   Memory (peak VRAM)
 

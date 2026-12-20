@@ -141,7 +141,7 @@ order. For each benchmark:
 
 - Each round contributes one best-run median
 - The final median is the **median of N best-run medians**
-- Standard deviation is computed across those N samples
+- The uncertainty of a delta is the spread of the N per-round deltas
 
 This gives N independent measurements that are robust to thermal transients
 and framework warm-up effects.
@@ -170,11 +170,16 @@ The comparison prints four tables, one per thing measured.
 | tensors | Number of parameter tensors. With the step time it says how launch-heavy a row is: many small tensors and a short step is where framework overhead shows |
 | PyTorch / flodl | Median time of one step (best-run median, divided by the steps per epoch) |
 | delta | flodl against PyTorch, negative = flodl faster, with its uncertainty in points |
-| verdict | `flodl faster`, `PyTorch faster`, or `within noise` when the two sides differ by less than 2 combined sigma |
+| verdict | `flodl faster`, `PyTorch faster`, or `within noise` when the delta is less than 2 sigma |
 
-Sigma is the scaled MAD of the best-run medians (across runs, or across
-rounds with `--rounds`), with a floor of 0.5% of the PyTorch time so a
-handful of identical samples cannot make any difference look real.
+With `--rounds`, sigma is the uncertainty of the delta itself: each
+round runs both sides back to back and gives one delta, and sigma is
+the scaled MAD of those. A side whose rounds sit at two levels then
+widens the uncertainty only as far as it moves the gap. A single-round
+run has no pairs and combines the scaled MAD of each side's best-run
+medians instead. Either way there is a floor of 0.5% of the PyTorch
+time, so a handful of identical samples cannot make any difference look
+real.
 
 **PyTorch as usually written** lists the rows where the usual way of
 writing the step in PyTorch is not its fastest, with both PyTorch times

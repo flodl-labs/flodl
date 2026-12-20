@@ -21,18 +21,18 @@ last_modified_at: 2026-12-20T20:08:33+01:00
       <tbody>
         <tr><td>mlp</td><td>3.80 ms</td><td>3.79 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>convnet</td><td>25.62 ms</td><td>25.59 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
-        <tr><td>gru_seq</td><td>6.74 ms</td><td>6.76 ms</td><td>0% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>gru_seq</td><td>6.74 ms</td><td>6.76 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>transformer</td><td>42.91 ms</td><td>43.00 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>lstm_seq</td><td>7.87 ms</td><td>7.85 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>conv_autoenc</td><td>7.59 ms</td><td>7.49 ms</td><td><strong>-1% &plusmn;0</strong></td><td>flodl faster</td></tr>
         <tr><td>resnet20</td><td>3.49 ms</td><td>3.45 ms</td><td><strong>-1% &plusmn;1</strong></td><td>flodl faster</td></tr>
         <tr><td>residual_tower</td><td>4.19 ms</td><td>4.20 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>gated_routing</td><td>1.07 ms</td><td>1.05 ms</td><td>-2% &plusmn;1</td><td>within noise</td></tr>
-        <tr><td>iterative_refine</td><td>2.31 ms</td><td>2.29 ms</td><td>-1% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>iterative_refine</td><td>2.31 ms</td><td>2.29 ms</td><td>-1% &plusmn;0</td><td>within noise</td></tr>
       </tbody>
     </table>
     <p class="bench-note">
-      Time per training step (forward, loss, backward, optimizer step), median across 10 interleaved rounds, best-of-3 runs per round. Delta with its uncertainty in points; a verdict needs more than 2&sigma;. RTX 5060 Ti, locked clocks. flodl 0.10.0 vs PyTorch 2.10.0+cu128.
+      Time per training step (forward, loss, backward, optimizer step), median across 10 interleaved rounds, best-of-3 runs per round. Delta with its uncertainty in points, the spread of the per-round delta; a verdict needs more than 2&sigma;. RTX 5060 Ti, locked clocks. flodl 0.10.0 vs PyTorch 2.10.0+cu128.
     </p>
   </div>
 </section>
@@ -54,11 +54,11 @@ last_modified_at: 2026-12-20T20:08:33+01:00
       </thead>
       <tbody>
         <tr><td>feedback_fixed</td><td>960.7 &micro;s</td><td>753.0 &micro;s</td><td><strong>-22% &plusmn;5</strong></td><td>flodl faster</td></tr>
-        <tr><td>loop_until</td><td>1.32 ms</td><td>1.02 ms</td><td><strong>-23% &plusmn;3</strong></td><td>flodl faster</td></tr>
+        <tr><td>loop_until</td><td>1.32 ms</td><td>1.02 ms</td><td><strong>-23% &plusmn;5</strong></td><td>flodl faster</td></tr>
         <tr><td>loop_until_heavy</td><td>22.55 ms</td><td>22.53 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>loop_mask</td><td>2.09 ms</td><td>1.78 ms</td><td><strong>-15% &plusmn;1</strong></td><td>flodl faster</td></tr>
         <tr><td>loop_mask_heavy</td><td>27.82 ms</td><td>27.89 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
-        <tr><td>loop_depth</td><td>1.08 ms</td><td>754.4 &micro;s</td><td><strong>-30% &plusmn;5</strong></td><td>flodl faster</td></tr>
+        <tr><td>loop_depth</td><td>1.08 ms</td><td>754.4 &micro;s</td><td><strong>-30% &plusmn;2</strong></td><td>flodl faster</td></tr>
         <tr><td>looped_transformer</td><td>15.89 ms</td><td>16.04 ms</td><td>+1% &plusmn;0</td><td>within noise</td></tr>
       </tbody>
     </table>
@@ -77,15 +77,15 @@ last_modified_at: 2026-12-20T20:08:33+01:00
         <tr><td>cifar_static</td><td>6.84 ms</td><td>6.75 ms</td><td><strong>-1% &plusmn;0</strong></td><td>flodl faster</td></tr>
         <tr><td>cifar_resident</td><td>7.01 ms</td><td>6.85 ms</td><td><strong>-2% &plusmn;0</strong></td><td>flodl faster</td></tr>
         <tr><td>cifar_streaming</td><td>7.03 ms</td><td>6.91 ms</td><td><strong>-2% &plusmn;0</strong></td><td>flodl faster</td></tr>
-        <tr><td>cifar_light_static</td><td>294.2 &micro;s</td><td>234.1 &micro;s</td><td>-20% &plusmn;13</td><td>within noise</td></tr>
-        <tr><td>cifar_light_resident</td><td>502.4 &micro;s</td><td>314.3 &micro;s</td><td><strong>-37% &plusmn;12</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_light_static</td><td>294.2 &micro;s</td><td>234.1 &micro;s</td><td><strong>-20% &plusmn;4</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_light_resident</td><td>502.4 &micro;s</td><td>314.3 &micro;s</td><td><strong>-37% &plusmn;6</strong></td><td>flodl faster</td></tr>
         <tr><td>cifar_light_streaming</td><td>973.5 &micro;s</td><td>461.8 &micro;s</td><td><strong>-53% &plusmn;1</strong></td><td>flodl faster</td></tr>
         <tr><td>loader_resident</td><td>101.4 &micro;s</td><td>101.8 &micro;s</td><td>0% &plusmn;1</td><td>within noise</td></tr>
         <tr><td>loader_streaming</td><td>861.7 &micro;s</td><td>398.3 &micro;s</td><td><strong>-54% &plusmn;1</strong></td><td>flodl faster</td></tr>
       </tbody>
     </table>
     <p class="bench-note">
-      <code>cifar_*</code> trains ResNet-20, where the model sets the pace. <code>cifar_light_*</code> trains a tiny model, where the loader does; <code>loader_*</code> is the loader alone. The streaming rows compare each side's documented path: flodl augments on the GPU and fills free VRAM with prefetched batches (650 to 1,100 MB here, less with less room); PyTorch's workers go through PIL on the CPU, fastest of 0, 4, 8 and 16 workers. The first two <code>cifar_light</code> rows are noisy on the PyTorch side and are not figures to quote.
+      <code>cifar_*</code> trains ResNet-20, where the model sets the pace. <code>cifar_light_*</code> trains a tiny model, where the loader does; <code>loader_*</code> is the loader alone. The streaming rows compare each side's documented path: flodl augments on the GPU and fills free VRAM with prefetched batches (650 to 1,100 MB here, less with less room); PyTorch's workers go through PIL on the CPU, fastest of 0, 4, 8 and 16 workers. On the first two <code>cifar_light</code> rows PyTorch's rounds sit at two levels: flodl is faster in every round, by an amount that moves with the level.
     </p>
   </div>
 
@@ -146,8 +146,8 @@ last_modified_at: 2026-12-20T20:08:33+01:00
         <tr><td>adamw_fused</td><td>207.8 &micro;s</td><td>207.1 &micro;s</td><td>0% &plusmn;0</td><td>within noise</td></tr>
         <tr><td>rmsprop</td><td>182.1 &micro;s</td><td>103.2 &micro;s</td><td><strong>-43% &plusmn;0</strong></td><td>flodl faster</td></tr>
         <tr><td>adagrad</td><td>247.6 &micro;s</td><td>97.7 &micro;s</td><td><strong>-61% &plusmn;0</strong></td><td>flodl faster</td></tr>
-        <tr><td>nadam</td><td>428.5 &micro;s</td><td>134.2 &micro;s</td><td><strong>-69% &plusmn;1</strong></td><td>flodl faster</td></tr>
-        <tr><td>radam</td><td>336.1 &micro;s</td><td>115.8 &micro;s</td><td><strong>-66% &plusmn;1</strong></td><td>flodl faster</td></tr>
+        <tr><td>nadam</td><td>428.5 &micro;s</td><td>134.2 &micro;s</td><td><strong>-69% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>radam</td><td>336.1 &micro;s</td><td>115.8 &micro;s</td><td><strong>-66% &plusmn;0</strong></td><td>flodl faster</td></tr>
       </tbody>
     </table>
     <p class="bench-note">
@@ -195,7 +195,8 @@ last_modified_at: 2026-12-20T20:08:33+01:00
       three measured runs of 20 epochs. The reported time is the median across
       rounds, and &sigma; is the scaled MAD (Median Absolute Deviation &times; 1.4826),
       which treats an outlier round as outside interference instead of letting it
-      inflate the spread. A difference counts only beyond 2&sigma;, with a floor of 0.5%.
+      inflate the spread. Each round gives one back-to-back delta, and a difference counts
+      only beyond 2&sigma; of those ten deltas, with a floor of 0.5%.
     </p>
     <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
       The GPU clocks are locked on the host. The card then holds 2775 MHz at idle

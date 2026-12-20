@@ -31,7 +31,8 @@ In short:
 All times are for one training step (forward, loss, backward, optimizer
 step). The delta is flodl against PyTorch, negative when flodl is faster,
 with its uncertainty in points. A verdict needs the two sides to differ
-by more than 2σ.
+by more than 2σ, where σ is the spread of the delta across the ten
+rounds (see [Statistical model](#statistical-model)).
 
 ### Standard models and graph-builder models
 
@@ -39,14 +40,14 @@ by more than 2σ.
 |---|---:|---:|---:|---|
 | mlp | 3.80 ms | 3.79 ms | 0% ±0 | within noise |
 | convnet | 25.62 ms | 25.59 ms | 0% ±0 | within noise |
-| gru_seq | 6.74 ms | 6.76 ms | 0% ±1 | within noise |
+| gru_seq | 6.74 ms | 6.76 ms | 0% ±0 | within noise |
 | transformer | 42.91 ms | 43.00 ms | 0% ±0 | within noise |
 | lstm_seq | 7.87 ms | 7.85 ms | 0% ±0 | within noise |
 | conv_autoenc | 7.59 ms | 7.49 ms | **-1% ±0** | flodl faster |
 | resnet20 | 3.49 ms | 3.45 ms | **-1% ±1** | flodl faster |
 | residual_tower | 4.19 ms | 4.20 ms | 0% ±0 | within noise |
 | gated_routing | 1.07 ms | 1.05 ms | -2% ±1 | within noise |
-| iterative_refine | 2.31 ms | 2.29 ms | -1% ±1 | within noise |
+| iterative_refine | 2.31 ms | 2.29 ms | -1% ±0 | within noise |
 
 These rows are bound by the GPU: both sides launch the same kernels and
 the time between launches is too small to show. `residual_tower`,
@@ -59,11 +60,11 @@ table says the graph engine adds no measurable cost.
 | Benchmark | PyTorch | flodl | Delta | Verdict |
 |---|---:|---:|---:|---|
 | feedback_fixed | 960.7 µs | 753.0 µs | **-22% ±5** | flodl faster |
-| loop_until | 1.32 ms | 1.02 ms | **-23% ±3** | flodl faster |
+| loop_until | 1.32 ms | 1.02 ms | **-23% ±5** | flodl faster |
 | loop_until_heavy | 22.55 ms | 22.53 ms | 0% ±0 | within noise |
 | loop_mask | 2.09 ms | 1.78 ms | **-15% ±1** | flodl faster |
 | loop_mask_heavy | 27.82 ms | 27.89 ms | 0% ±0 | within noise |
-| loop_depth | 1.08 ms | 754.4 µs | **-30% ±5** | flodl faster |
+| loop_depth | 1.08 ms | 754.4 µs | **-30% ±2** | flodl faster |
 | looped_transformer | 15.89 ms | 16.04 ms | +1% ±0 | within noise |
 
 `feedback_fixed`, `loop_until`, `loop_mask` and `loop_depth` run one small
@@ -94,8 +95,8 @@ times meet.
 | cifar_static | 6.84 ms | 6.75 ms | **-1% ±0** | flodl faster |
 | cifar_resident | 7.01 ms | 6.85 ms | **-2% ±0** | flodl faster |
 | cifar_streaming | 7.03 ms | 6.91 ms | **-2% ±0** | flodl faster |
-| cifar_light_static | 294.2 µs | 234.1 µs | -20% ±13 | within noise |
-| cifar_light_resident | 502.4 µs | 314.3 µs | **-37% ±12** | flodl faster |
+| cifar_light_static | 294.2 µs | 234.1 µs | **-20% ±4** | flodl faster |
+| cifar_light_resident | 502.4 µs | 314.3 µs | **-37% ±6** | flodl faster |
 | cifar_light_streaming | 973.5 µs | 461.8 µs | **-53% ±1** | flodl faster |
 | loader_resident | 101.4 µs | 101.8 µs | 0% ±1 | within noise |
 | loader_streaming | 861.7 µs | 398.3 µs | **-54% ±1** | flodl faster |
@@ -119,8 +120,9 @@ times meet.
   room it prefetches less, and with more it goes further ahead.
 - `cifar_light_static` and `cifar_light_resident` are noisy on the
   PyTorch side, whose rounds alternate between two levels (about 106 and
-  147 ms per epoch on the first). The first gets no verdict for that
-  reason and neither is a figure to quote.
+  147 ms per epoch on the first). flodl is the faster side in every
+  round of both, but the size of the gap moves with the level PyTorch
+  lands on, which is what their wider uncertainty says.
 
 ### PyTorch as usually written
 
@@ -156,8 +158,8 @@ tensors.
 | adamw_fused | 207.8 µs | 207.1 µs | 0% ±0 | within noise |
 | rmsprop | 182.1 µs | 103.2 µs | **-43% ±0** | flodl faster |
 | adagrad | 247.6 µs | 97.7 µs | **-61% ±0** | flodl faster |
-| nadam | 428.5 µs | 134.2 µs | **-69% ±1** | flodl faster |
-| radam | 336.1 µs | 115.8 µs | **-66% ±1** | flodl faster |
+| nadam | 428.5 µs | 134.2 µs | **-69% ±0** | flodl faster |
+| radam | 336.1 µs | 115.8 µs | **-66% ±0** | flodl faster |
 
 On many small tensors a step is all framework: the same elementwise
 updates, issued as a few batched kernels or as a loop over tensors. The
@@ -336,12 +338,22 @@ For N rounds, each with best-of-K runs:
 
 - **Reported time** = median of N best-run medians (one per round),
   divided by the steps per epoch
-- **Reported σ** = scaled MAD of N best-run medians (MAD x 1.4826,
-  σ-equivalent for normal distributions), with a floor of 0.5% of the
-  PyTorch time so a handful of identical samples cannot make a
-  difference look real
-- **Verdict** = `flodl faster` or `PyTorch faster` when the two sides
-  differ by more than 2 combined σ, `within noise` otherwise
+- **Reported delta** = flodl's reported time against PyTorch's
+- **Its uncertainty σ** = scaled MAD (MAD x 1.4826, σ-equivalent for
+  normal distributions) of the N per-round deltas, with a floor of 0.5%
+  so a handful of identical samples cannot make a difference look real
+- **Verdict** = `flodl faster` or `PyTorch faster` when the delta is
+  more than 2σ, `within noise` otherwise
+
+Each round runs both frameworks back to back, so it gives one delta, and
+the uncertainty of the comparison is the spread of those ten. Combining
+each side's own spread instead overstates it when one side's rounds sit
+at two levels: on `cifar_light_static` that gave -20% ±13 and no
+verdict, though flodl was faster in all ten rounds, where the per-round
+deltas give -20% ±4. The rule was changed to the paired one after this
+run was measured and applies to every row; it changed that one verdict
+and no delta. Each side's own spread is in
+[Run-to-run spread](#run-to-run-spread).
 
 Scaled MAD treats an outlier round as what it is, interference from
 outside the benchmark, where a standard deviation would be inflated by
