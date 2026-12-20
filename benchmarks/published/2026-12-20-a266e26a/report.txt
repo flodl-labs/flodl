@@ -1,0 +1,107 @@
+flodl Benchmark Report
+======================
+
+Date:     2026-12-20 18:47 UTC
+Commit:   a266e26a
+flodl:    v0.10.0
+PyTorch:  2.10.0+cu128
+Rust:     rustc 1.100.1 (20ddd0171 2026-11-25)
+GPU:      NVIDIA GeForce RTX 5060 Ti | Driver 595.112.07 | CUDA 12.8 | Clocks locked at 3090 MHz (host, 2775 MHz held at idle)
+cuBLAS:   flodl 12.8.4 | PyTorch 12.8.4
+Rounds:   10 | Warmup: 15s
+
+=== Comparison (cuda, 10 rounds) ===
+
+  [best-of-3, 10 rounds, each: 3 warmup + 20 measured epochs]
+  [time per step; delta = flodl vs PyTorch, negative is flodl faster; a verdict needs more than 2σ]
+  [no loss is shown: the rows train on fixed batches to time a step, and where those are random the last loss is noise]
+
+  Training throughput (forward, loss, backward, optimizer step)
+
+  benchmark              tensors     PyTorch       flodl      delta   verdict
+  ---------------------------------------------------------------------------------
+  mlp                         18     3.80 ms     3.79 ms     -0% ±0   within noise
+  convnet                     22    25.62 ms    25.59 ms     -0% ±0   within noise
+  gru_seq                      6     6.74 ms     6.76 ms     +0% ±1   within noise
+  transformer                 68    42.91 ms    43.00 ms     +0% ±0   within noise
+  lstm_seq                    10     7.87 ms     7.85 ms     -0% ±0   within noise
+  conv_autoenc                30     7.59 ms     7.49 ms     -1% ±0   flodl faster
+  resnet20                    65     3.49 ms     3.45 ms     -1% ±1   flodl faster
+  residual_tower              52     4.19 ms     4.20 ms     +0% ±0   within noise
+  gated_routing               38     1.07 ms     1.05 ms     -2% ±1   within noise
+  iterative_refine            10     2.31 ms     2.29 ms     -1% ±1   within noise
+  feedback_fixed              10    960.7 µs    753.0 µs    -22% ±5   flodl faster
+  loop_until                  10     1.32 ms     1.02 ms    -23% ±3   flodl faster
+  loop_until_heavy            18    22.55 ms    22.53 ms     -0% ±0   within noise
+  loop_mask                   10     2.09 ms     1.78 ms    -15% ±1   flodl faster
+  loop_mask_heavy             18    27.82 ms    27.89 ms     +0% ±0   within noise
+  loop_depth                  10     1.08 ms    754.4 µs    -30% ±5   flodl faster
+  looped_transformer          21    15.89 ms    16.04 ms     +1% ±0   within noise
+  mlp_graph                   18     3.76 ms     3.76 ms     +0% ±1   within noise
+  gated_routing_graph         38     1.13 ms     1.11 ms     -2% ±0   flodl faster
+  feedback_fixed_graph        10    679.6 µs    681.1 µs     +0% ±0   within noise
+  cifar_static                65     6.84 ms     6.75 ms     -1% ±0   flodl faster
+  cifar_resident              65     7.01 ms     6.85 ms     -2% ±0   flodl faster
+  cifar_streaming             65     7.03 ms     6.91 ms     -2% ±0   flodl faster
+  cifar_light_static           6    294.2 µs    234.1 µs   -20% ±13   within noise
+  cifar_light_resident         6    502.4 µs    314.3 µs   -37% ±12   flodl faster
+  cifar_light_streaming        6    973.5 µs    461.8 µs    -53% ±1   flodl faster
+  loader_resident              6    101.4 µs    101.8 µs     +0% ±1   within noise
+  loader_streaming             6    861.7 µs    398.3 µs    -54% ±1   flodl faster
+
+  PyTorch as usually written (rows where a faster way exists; delta = flodl vs the usual way)
+
+  benchmark          usual way                               PyTorch     fastest       flodl      delta   verdict
+  -----------------------------------------------------------------------------------------------------------
+  mlp                default Adam                            5.24 ms     3.80 ms     3.79 ms    -28% ±0   flodl faster
+  transformer        nn.MultiheadAttention, default Adam    47.58 ms    42.91 ms    43.00 ms    -10% ±0   flodl faster
+  residual_tower     default Adam                            5.44 ms     4.19 ms     4.20 ms    -23% ±0   flodl faster
+  looped_transformer nn.MultiheadAttention                  17.11 ms    15.89 ms    16.04 ms     -6% ±0   flodl faster
+
+  Optimizer step alone
+
+  optimizer           tensors     PyTorch       flodl      delta   verdict
+  ------------------------------------------------------------------------------
+  sgd                      65    145.5 µs     51.1 µs    -65% ±0   flodl faster
+  adam                     65    262.3 µs    169.1 µs    -36% ±0   flodl faster
+  adamw                    65    270.5 µs    207.2 µs    -23% ±0   flodl faster
+  adam_fused               65    169.9 µs    169.1 µs     -0% ±0   within noise
+  adamw_fused              65    207.8 µs    207.1 µs     -0% ±0   within noise
+  rmsprop                  65    182.1 µs    103.2 µs    -43% ±0   flodl faster
+  adagrad                  65    247.6 µs     97.7 µs    -61% ±0   flodl faster
+  nadam                    65    428.5 µs    134.2 µs    -69% ±1   flodl faster
+  radam                    65    336.1 µs    115.8 µs    -66% ±1   flodl faster
+
+  Memory (peak VRAM)
+
+  benchmark               Py alloc   Rs alloc   Py rsrvd   Rs rsrvd
+  -----------------------------------------------------------------
+  mlp                       402 MB     401 MB     406 MB     418 MB
+  convnet                  1102 MB    1103 MB    1420 MB    1412 MB
+  gru_seq                   523 MB     520 MB     566 MB     558 MB
+  transformer              1298 MB    1294 MB    1448 MB    1464 MB
+  lstm_seq                  677 MB     677 MB     840 MB     840 MB
+  conv_autoenc              404 MB     396 MB     462 MB     456 MB
+  resnet20                  196 MB     196 MB     238 MB     238 MB
+  residual_tower            383 MB     382 MB     404 MB     404 MB
+  gated_routing             126 MB     129 MB     148 MB     148 MB
+  iterative_refine          196 MB     195 MB     234 MB     234 MB
+  feedback_fixed             64 MB      63 MB      90 MB      88 MB
+  loop_until                 64 MB      63 MB      88 MB      88 MB
+  loop_until_heavy          572 MB     570 MB     586 MB     578 MB
+  loop_mask                  68 MB      68 MB      92 MB      94 MB
+  loop_mask_heavy           599 MB     601 MB     612 MB     626 MB
+  loop_depth                 68 MB      68 MB      92 MB      94 MB
+  looped_transformer        513 MB     531 MB     568 MB     580 MB
+  mlp_graph                 411 MB     394 MB     490 MB     488 MB
+  gated_routing_graph       161 MB     144 MB     300 MB     232 MB
+  feedback_fixed_graph      124 MB     107 MB     238 MB     198 MB
+  cifar_static             1475 MB     874 MB    1598 MB     992 MB
+  cifar_resident            879 MB     862 MB    1012 MB     978 MB
+  cifar_streaming           292 MB    1382 MB     434 MB    1516 MB
+  cifar_light_static       1273 MB     672 MB    1374 MB     752 MB
+  cifar_light_resident      682 MB     664 MB     780 MB     738 MB
+  cifar_light_streaming      94 MB     793 MB     194 MB     876 MB
+  loader_resident           683 MB     664 MB     780 MB     734 MB
+  loader_streaming           89 MB     739 MB     192 MB     830 MB
+

@@ -1,47 +1,38 @@
 ---
 layout: default
 title: Benchmark
-description: "flodl vs PyTorch -- 10 models, 10 interleaved rounds. Up to 31% faster, wins 8 of 10, zero regressions."
-last_modified_at: 2026-04-28T21:22:12+02:00
+description: "flodl vs PyTorch: 28 training rows, 10 interleaved rounds. Parity with PyTorch at its fastest, ahead of PyTorch as usually written, on loops and on streaming data."
+last_modified_at: 2026-12-20T20:08:33+01:00
 ---
 
 <section class="section">
   <h2 class="section-title">flodl vs PyTorch</h2>
   <p class="section-sub">
-    Ten models, ten interleaved rounds, idle machine.
-    Same architectures, same optimizer, same CUDA kernels &mdash;
-    the only variable is the framework overhead.
+    28 training rows and 9 optimizer rows, ten interleaved rounds, idle machine.
+    Same architectures, same hyperparameters, same CUDA kernels.
+    PyTorch is written the fastest way we know for each row.
   </p>
 
   <div class="bench-table" style="max-width: 920px;">
     <table>
       <thead>
-        <tr>
-          <th>Model</th>
-          <th>PyTorch</th>
-          <th>flodl</th>
-          <th>Delta</th>
-          <th>Py &sigma;</th>
-          <th>Rs &sigma;</th>
-        </tr>
+        <tr><th>Benchmark</th><th>PyTorch</th><th>flodl</th><th>Delta</th><th>Verdict</th></tr>
       </thead>
       <tbody>
-        <tr><td>transformer</td><td>3183.0 ms</td><td>2199.8 ms</td><td><strong>-31%</strong></td><td>&plusmn;0.8</td><td>&plusmn;1.0</td></tr>
-        <tr><td>mlp</td><td>291.1 ms</td><td>207.0 ms</td><td><strong>-29%</strong></td><td>&plusmn;4.0</td><td>&plusmn;1.3</td></tr>
-        <tr><td>residual_tower</td><td>406.9 ms</td><td>309.7 ms</td><td><strong>-24%</strong></td><td>&plusmn;6.0</td><td>&plusmn;3.3</td></tr>
-        <tr><td>feedback_fixed</td><td>275.3 ms</td><td>231.3 ms</td><td><strong>-16%</strong></td><td>&plusmn;10.0</td><td>&plusmn;6.0</td></tr>
-        <tr><td>gated_routing</td><td>248.0 ms</td><td>217.3 ms</td><td><strong>-12%</strong></td><td>&plusmn;9.7</td><td>&plusmn;2.8</td></tr>
-        <tr><td>iterative_refine</td><td>230.7 ms</td><td>206.0 ms</td><td><strong>-11%</strong></td><td>&plusmn;2.2</td><td>&plusmn;3.1</td></tr>
-        <tr><td>gru_seq</td><td>1105.1 ms</td><td>1057.5 ms</td><td><strong>-4%</strong></td><td>&plusmn;16.7</td><td>&plusmn;25.4</td></tr>
-        <tr><td>conv_autoenc</td><td>398.2 ms</td><td>395.3 ms</td><td>-1%</td><td>&plusmn;1.1</td><td>&plusmn;3.7</td></tr>
-        <tr><td>lstm_seq</td><td>692.3 ms</td><td>692.3 ms</td><td>0%</td><td>&plusmn;23.3</td><td>&plusmn;15.2</td></tr>
-        <tr><td>convnet</td><td>1298.0 ms</td><td>1298.2 ms</td><td>0%</td><td>&plusmn;0.3</td><td>&plusmn;0.1</td></tr>
+        <tr><td>mlp</td><td>3.80 ms</td><td>3.79 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>convnet</td><td>25.62 ms</td><td>25.59 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>gru_seq</td><td>6.74 ms</td><td>6.76 ms</td><td>0% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>transformer</td><td>42.91 ms</td><td>43.00 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>lstm_seq</td><td>7.87 ms</td><td>7.85 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>conv_autoenc</td><td>7.59 ms</td><td>7.49 ms</td><td><strong>-1% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>resnet20</td><td>3.49 ms</td><td>3.45 ms</td><td><strong>-1% &plusmn;1</strong></td><td>flodl faster</td></tr>
+        <tr><td>residual_tower</td><td>4.19 ms</td><td>4.20 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>gated_routing</td><td>1.07 ms</td><td>1.05 ms</td><td>-2% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>iterative_refine</td><td>2.31 ms</td><td>2.29 ms</td><td>-1% &plusmn;1</td><td>within noise</td></tr>
       </tbody>
     </table>
     <p class="bench-note">
-      Median epoch time (ms) across 10 interleaved rounds, best-of-3 runs per round.
-      &sigma; = scaled MAD (robust to OS/GC outliers).
-      RTX 5060 Ti, GPU at 3090 MHz. flodl 0.3.0 vs PyTorch 2.10.0+cu128.
+      Time per training step (forward, loss, backward, optimizer step), median across 10 interleaved rounds, best-of-3 runs per round. Delta with its uncertainty in points; a verdict needs more than 2&sigma;. RTX 5060 Ti, locked clocks. flodl 0.10.0 vs PyTorch 2.10.0+cu128.
     </p>
   </div>
 </section>
@@ -49,29 +40,69 @@ last_modified_at: 2026-04-28T21:22:12+02:00
 <hr class="divider">
 
 <section class="section">
-  <h2 class="section-title">The speed story</h2>
+  <h2 class="section-title">Where the two differ</h2>
   <p class="section-sub">
-    8 wins, 2 ties, zero regressions.<br>
-    The ties prove both frameworks dispatch identical CUDA kernels.
-    The wins show what happens when you remove the overhead between them.
+    On a GPU-bound model both run the same kernels and tie.<br>
+    The gap opens where the host has work to do between kernels.
   </p>
 
-  <div style="max-width: 720px; margin: 2rem auto;">
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8;">
-      <strong>Dispatch-bound models</strong> (transformer &minus;31%, mlp &minus;29%) make
-      many calls to small GPU kernels. PyTorch goes through Python &rarr; TorchScript
-      dispatch &rarr; C++. flodl calls libtorch directly via FFI. When a model
-      chains hundreds of ops per epoch, the overhead compounds.
+  <h3 style="text-align: center; margin-top: 2rem;">Loops</h3>
+  <div class="bench-table" style="max-width: 920px;">
+    <table>
+      <thead>
+        <tr><th>Benchmark</th><th>PyTorch</th><th>flodl</th><th>Delta</th><th>Verdict</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>feedback_fixed</td><td>960.7 &micro;s</td><td>753.0 &micro;s</td><td><strong>-22% &plusmn;5</strong></td><td>flodl faster</td></tr>
+        <tr><td>loop_until</td><td>1.32 ms</td><td>1.02 ms</td><td><strong>-23% &plusmn;3</strong></td><td>flodl faster</td></tr>
+        <tr><td>loop_until_heavy</td><td>22.55 ms</td><td>22.53 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>loop_mask</td><td>2.09 ms</td><td>1.78 ms</td><td><strong>-15% &plusmn;1</strong></td><td>flodl faster</td></tr>
+        <tr><td>loop_mask_heavy</td><td>27.82 ms</td><td>27.89 ms</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>loop_depth</td><td>1.08 ms</td><td>754.4 &micro;s</td><td><strong>-30% &plusmn;5</strong></td><td>flodl faster</td></tr>
+        <tr><td>looped_transformer</td><td>15.89 ms</td><td>16.04 ms</td><td>+1% &plusmn;0</td><td>within noise</td></tr>
+      </tbody>
+    </table>
+    <p class="bench-note">
+      The first four loop a small layer 4 to 16 times per step: about a millisecond, bound by kernel launches and host work. The <code>_heavy</code> rows and <code>looped_transformer</code> loop a large body, and the two sides meet.
     </p>
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
-      <strong>Graph-builder architectures</strong> (residual_tower &minus;24%, feedback_fixed &minus;16%,
-      gated_routing &minus;12%) use pre-computed Vec-indexed routing &mdash;
-      no HashMap lookups, no dynamic allocation in the forward pass.
+  </div>
+
+  <h3 style="text-align: center; margin-top: 2rem;">Data pipeline (CIFAR-10)</h3>
+  <div class="bench-table" style="max-width: 920px;">
+    <table>
+      <thead>
+        <tr><th>Benchmark</th><th>PyTorch</th><th>flodl</th><th>Delta</th><th>Verdict</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>cifar_static</td><td>6.84 ms</td><td>6.75 ms</td><td><strong>-1% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_resident</td><td>7.01 ms</td><td>6.85 ms</td><td><strong>-2% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_streaming</td><td>7.03 ms</td><td>6.91 ms</td><td><strong>-2% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_light_static</td><td>294.2 &micro;s</td><td>234.1 &micro;s</td><td>-20% &plusmn;13</td><td>within noise</td></tr>
+        <tr><td>cifar_light_resident</td><td>502.4 &micro;s</td><td>314.3 &micro;s</td><td><strong>-37% &plusmn;12</strong></td><td>flodl faster</td></tr>
+        <tr><td>cifar_light_streaming</td><td>973.5 &micro;s</td><td>461.8 &micro;s</td><td><strong>-53% &plusmn;1</strong></td><td>flodl faster</td></tr>
+        <tr><td>loader_resident</td><td>101.4 &micro;s</td><td>101.8 &micro;s</td><td>0% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>loader_streaming</td><td>861.7 &micro;s</td><td>398.3 &micro;s</td><td><strong>-54% &plusmn;1</strong></td><td>flodl faster</td></tr>
+      </tbody>
+    </table>
+    <p class="bench-note">
+      <code>cifar_*</code> trains ResNet-20, where the model sets the pace. <code>cifar_light_*</code> trains a tiny model, where the loader does; <code>loader_*</code> is the loader alone. The streaming rows compare each side's documented path: flodl augments on the GPU and fills free VRAM with prefetched batches (650 to 1,100 MB here, less with less room); PyTorch's workers go through PIL on the CPU, fastest of 0, 4, 8 and 16 workers. The first two <code>cifar_light</code> rows are noisy on the PyTorch side and are not figures to quote.
     </p>
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
-      <strong>Compute-bound ties</strong> (convnet 0%, lstm_seq 0%) spend &gt;99% of
-      time inside cuDNN kernels. Framework overhead is invisible. This is the cleanest
-      evidence that the benchmark measures dispatch overhead, not CUDA kernel differences.
+  </div>
+
+  <h3 style="text-align: center; margin-top: 2rem;">Captured CUDA graphs</h3>
+  <div class="bench-table" style="max-width: 920px;">
+    <table>
+      <thead>
+        <tr><th>Benchmark</th><th>PyTorch</th><th>flodl</th><th>Delta</th><th>Verdict</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>mlp_graph</td><td>3.76 ms</td><td>3.76 ms</td><td>0% &plusmn;1</td><td>within noise</td></tr>
+        <tr><td>gated_routing_graph</td><td>1.13 ms</td><td>1.11 ms</td><td><strong>-2% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>feedback_fixed_graph</td><td>679.6 &micro;s</td><td>681.1 &micro;s</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+      </tbody>
+    </table>
+    <p class="bench-note">
+      The whole step captured once and replayed. A replay runs no framework code, so the times meet.
     </p>
   </div>
 </section>
@@ -79,101 +110,109 @@ last_modified_at: 2026-04-28T21:22:12+02:00
 <hr class="divider">
 
 <section class="section">
-  <h2 class="section-title">Methodology: honest variance</h2>
+  <h2 class="section-title">PyTorch as usually written</h2>
   <p class="section-sub">
-    Variance is reported as scaled MAD, not standard deviation.<br>
-    Here's why, and what difference it makes.
+    Two common habits cost PyTorch time. flodl's defaults do not have them.
   </p>
 
-  <div style="max-width: 720px; margin: 2rem auto;">
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8;">
-      Standard deviation treats every outlier as real variance. In GPU benchmarking,
-      that's wrong. Python's garbage collector fires at unpredictable intervals,
-      creating 50&ndash;170% timing spikes in individual rounds. CUDA scheduling
-      stalls cause similar (rarer, sometimes larger) spikes on the Rust side.
-    </p>
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
-      Scaled MAD (Median Absolute Deviation &times; 1.4826) is &sigma;-equivalent for
-      normal distributions but ignores outlier rounds from either side. It reports
-      what each framework does in steady state, not what happens when the OS interferes.
-    </p>
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
-      The raw per-round data is published in <code>benchmarks/rounds/</code>.
-      Anyone can compute both metrics and inspect the outliers directly.
-    </p>
-    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
-      <strong>Deployment footprint:</strong> the flodl benchmark Docker image is 26.86 GB
-      vs PyTorch's 38.45 GB &mdash; 30% smaller. No Python, no pip, just the Rust binary
-      and libtorch. On clusters with cold starts, 12 GB less per node is real wall-clock savings.
+  <div class="bench-table" style="max-width: 920px;">
+    <table>
+      <thead>
+        <tr><th>Benchmark</th><th>Usual way</th><th>PyTorch, usual</th><th>PyTorch, fastest</th><th>flodl</th><th>Delta vs usual</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>mlp</td><td>default Adam</td><td>5.24 ms</td><td>3.80 ms</td><td>3.79 ms</td><td><strong>-28% &plusmn;0</strong></td></tr>
+        <tr><td>transformer</td><td>nn.MultiheadAttention, default Adam</td><td>47.58 ms</td><td>42.91 ms</td><td>43.00 ms</td><td><strong>-10% &plusmn;0</strong></td></tr>
+        <tr><td>residual_tower</td><td>default Adam</td><td>5.44 ms</td><td>4.19 ms</td><td>4.20 ms</td><td><strong>-23% &plusmn;0</strong></td></tr>
+        <tr><td>looped_transformer</td><td>nn.MultiheadAttention</td><td>17.11 ms</td><td>15.89 ms</td><td>16.04 ms</td><td><strong>-6% &plusmn;0</strong></td></tr>
+      </tbody>
+    </table>
+    <p class="bench-note">
+      <code>torch.optim.Adam(params)</code> uses PyTorch's default kernel; <code>fused=True</code> is faster on these models. <code>nn.MultiheadAttention</code> repacks its weights and moves the sequence axis around the attention call. flodl's Adam picks its kernel by tensor size, and its attention calls the kernel directly.
     </p>
   </div>
-</section>
 
-<hr class="divider">
-
-<section class="section">
-  <h2 class="section-title">Why flodl is faster</h2>
-  <p class="section-sub">
-    Same CUDA kernels. The difference is what happens between them.
-  </p>
-
-  <div class="what-you-get" style="max-width: 920px;">
-    <div class="wyg-card">
-      <h3>Zero dispatch overhead</h3>
-      <p>Rust calls libtorch C++ directly via FFI. No Python interpreter, no TorchScript dispatch layer. For dispatch-bound models (transformer, MLP, residual tower), this alone is 24&ndash;31%.</p>
-    </div>
-    <div class="wyg-card">
-      <h3>Fused optimizer kernels</h3>
-      <p>Adam/AdamW uses a single multi-tensor CUDA kernel instead of 4N per-parameter launches. Gradient clipping is 2 kernels total via <code>foreach_norm</code> + <code>foreach_mul</code>.</p>
-    </div>
-    <div class="wyg-card">
-      <h3>Pre-computed graph routing</h3>
-      <p>Forward pass dispatch is flat array indexing &mdash; no HashMap lookups, no dynamic allocation. Gate combination uses vectorized stack+broadcast+sum.</p>
-    </div>
-    <div class="wyg-card">
-      <h3>Fused RNN with cached params</h3>
-      <p>LSTM and GRU call cuDNN's fused sequence kernels with C++-side cached parameter handles. Zero per-forward FFI overhead &mdash; same strategy as PyTorch's <code>flatten_parameters()</code>.</p>
-    </div>
-  </div>
-
-  <div style="max-width: 720px; margin: 1.5rem auto 0; text-align: center;">
-    <p style="color: var(--dim); font-size: 14px;">
-      The convnet and lstm_seq ties at 0% prove both frameworks saturate the GPU on compute-bound models.
-      The speed advantage appears precisely where framework overhead dominates.
-    </p>
-  </div>
-</section>
-
-<hr class="divider">
-
-<section class="section">
-  <h2 class="section-title">Optimizations since v0.1.1</h2>
-  <p class="section-sub">
-    The first benchmark measured 19% faster. Then we kept going.
-  </p>
-
+  <h3 style="text-align: center; margin-top: 2rem;">Optimizer step alone</h3>
   <div class="bench-table" style="max-width: 800px;">
     <table>
       <thead>
-        <tr><th>Optimization</th><th>What it does</th></tr>
+        <tr><th>Optimizer</th><th>PyTorch</th><th>flodl</th><th>Delta</th><th>Verdict</th></tr>
       </thead>
       <tbody>
-        <tr><td>Fused Adam/AdamW</td><td>Single multi-tensor CUDA kernel for the full optimizer step</td></tr>
-        <tr><td>Foreach ops (7 batched kernels)</td><td>One kernel for N parameters: zero, norm, scale, lerp, sqrt, add</td></tr>
-        <tr><td>Fused gradient clipping</td><td>2 kernels instead of 2N via <code>foreach_norm</code> + <code>foreach_mul</code></td></tr>
-        <tr><td>Fused RNN sequences</td><td>Single cuDNN kernel for full LSTM/GRU sequence across all layers</td></tr>
-        <tr><td>RNN param caching</td><td>C++ <code>RnnParams</code> handle eliminates per-forward FFI overhead</td></tr>
-        <tr><td>CUDA Graphs</td><td>Capture/replay kernel sequences &mdash; eliminate CPU dispatch overhead</td></tr>
-        <tr><td>Automatic mixed precision</td><td>Autocast + GradScaler for fp16/bf16 on Tensor Core GPUs</td></tr>
-        <tr><td>Channels-last memory</td><td>NHWC layout for Conv2d: 8&ndash;35% on Tensor Core hardware</td></tr>
-        <tr><td>Async device transfer</td><td><code>pin_memory</code> + <code>copy_</code>(non_blocking) + <code>to_device_async</code></td></tr>
-        <tr><td>Pre-computed graph routing</td><td>Vec-indexed dispatch, cached buffers, loop fast-path</td></tr>
+        <tr><td>sgd</td><td>145.5 &micro;s</td><td>51.1 &micro;s</td><td><strong>-65% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>adam</td><td>262.3 &micro;s</td><td>169.1 &micro;s</td><td><strong>-36% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>adamw</td><td>270.5 &micro;s</td><td>207.2 &micro;s</td><td><strong>-23% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>adam_fused</td><td>169.9 &micro;s</td><td>169.1 &micro;s</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>adamw_fused</td><td>207.8 &micro;s</td><td>207.1 &micro;s</td><td>0% &plusmn;0</td><td>within noise</td></tr>
+        <tr><td>rmsprop</td><td>182.1 &micro;s</td><td>103.2 &micro;s</td><td><strong>-43% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>adagrad</td><td>247.6 &micro;s</td><td>97.7 &micro;s</td><td><strong>-61% &plusmn;0</strong></td><td>flodl faster</td></tr>
+        <tr><td>nadam</td><td>428.5 &micro;s</td><td>134.2 &micro;s</td><td><strong>-69% &plusmn;1</strong></td><td>flodl faster</td></tr>
+        <tr><td>radam</td><td>336.1 &micro;s</td><td>115.8 &micro;s</td><td><strong>-66% &plusmn;1</strong></td><td>flodl faster</td></tr>
       </tbody>
     </table>
     <p class="bench-note">
-      All optimizations are automatic &mdash; no code changes needed.
-      The benchmark suite does <em>not</em> enable CUDA Graphs, mixed precision,
-      or channels-last to ensure a fair comparison.
+      <code>step()</code> with no forward and no backward, on ResNet-20's 65 parameter tensors, default settings on both sides. The <code>_fused</code> rows give PyTorch <code>fused=True</code>.
+    </p>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section class="section">
+  <h2 class="section-title">What changed since the 0.3.0 report</h2>
+  <p class="section-sub">
+    The earlier report showed 31% on transformer and 29% on mlp.
+  </p>
+
+  <div style="max-width: 720px; margin: 2rem auto;">
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8;">
+      That suite ran PyTorch as usually written: <code>mlp</code> and
+      <code>residual_tower</code> were measuring PyTorch's default Adam kernel,
+      <code>transformer</code> that and <code>nn.MultiheadAttention</code>'s copies.
+      This one gives PyTorch its fastest form in the main table and shows the
+      usual form beside it, where the same leads reappear at 28%, 23% and 10%.
+    </p>
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
+      The honest summary: on a GPU-bound model the two frameworks run at the same
+      speed, because they run the same kernels. flodl is faster where the host has
+      work to do between kernels, and where PyTorch's defaults leave time on the
+      table that flodl's do not.
+    </p>
+  </div>
+</section>
+
+<hr class="divider">
+
+<section class="section">
+  <h2 class="section-title">Method</h2>
+  <p class="section-sub">
+    Interleaved rounds, locked clocks, robust statistics, raw data published.
+  </p>
+
+  <div style="max-width: 720px; margin: 2rem auto;">
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8;">
+      Ten rounds alternate which framework runs first. Each round keeps the best of
+      three measured runs of 20 epochs. The reported time is the median across
+      rounds, and &sigma; is the scaled MAD (Median Absolute Deviation &times; 1.4826),
+      which treats an outlier round as outside interference instead of letting it
+      inflate the spread. A difference counts only beyond 2&sigma;, with a floor of 0.5%.
+    </p>
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
+      The GPU clocks are locked on the host. The card then holds 2775 MHz at idle
+      instead of dropping to a few hundred, and under a sustained heavy load it runs
+      at its 180 W power limit on both sides alike. Both frameworks run in one
+      container image, on the same cuBLAS build.
+    </p>
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
+      <strong>Spread.</strong> On the rows with a short step flodl is 2.5 to 4 times
+      steadier from round to round. On the GPU-bound rows both are within 0.5% and
+      neither is consistently steadier.
+    </p>
+    <p style="color: var(--dim); font-size: 15px; line-height: 1.8; margin-top: 1rem;">
+      The per-round data is committed in
+      <code>benchmarks/published/2026-12-20-a266e26a/</code>. The
+      <a href="https://github.com/flodl-labs/flodl/blob/main/docs/benchmark.md">full report</a>
+      has the spread and memory of every row.
     </p>
   </div>
 </section>
@@ -184,7 +223,7 @@ last_modified_at: 2026-04-28T21:22:12+02:00
 <section class="section" style="text-align: center;">
   <h2 class="section-title">Earlier: FBRL letter model (v0.1.1)</h2>
   <p class="section-sub">
-    A real training workload on a GTX 1060 6GB &mdash; before the optimizations above.
+    A real training workload on a GTX 1060 6GB, on flodl 0.1.1.
     This is the actual training dashboard, not a mock.
   </p>
 
@@ -238,18 +277,19 @@ last_modified_at: 2026-04-28T21:22:12+02:00
   <div class="showcase">
     <div class="showcase-header"><span>Terminal</span></div>
     <pre><span class="prompt">$ </span><span class="cm">git</span> clone https://github.com/flodl-labs/flodl.git
-<span class="prompt">$ </span><span class="cm">cd</span> floDl
+<span class="prompt">$ </span><span class="cm">cd</span> flodl
 
 <span class="comment"># Quick single-round benchmark</span>
-<span class="prompt">$ </span><span class="cm">make</span> bench
+<span class="prompt">$ </span><span class="cm">fdl</span> bench
 
-<span class="comment"># Publication benchmark (10 interleaved rounds, locked clocks, 15s warmup)</span>
-<span class="prompt">$ </span><span class="cm">make</span> bench-publish</pre>
+<span class="comment"># Publication benchmark (10 interleaved rounds, 15s warmup)</span>
+<span class="prompt">$ </span><span class="cm">sudo</span> nvidia-smi -lgc 3090,3090
+<span class="prompt">$ </span><span class="cm">fdl</span> bench publish --lock-clocks 3090</pre>
   </div>
 
   <p style="text-align: center; margin-top: 1.5rem;">
     Runs entirely in Docker. Per-round JSON files, merged results, and final report
-    saved to <code>benchmarks/</code>. See the full
+    saved to <code>benchmarks/runs/</code>. See the full
     <a href="https://github.com/flodl-labs/flodl/blob/main/docs/benchmark.md">benchmark report</a>
     for methodology, environment details, and honest accounting.
   </p>
