@@ -77,10 +77,19 @@ sudo nvidia-smi -rgc                  # unlock, when done
 ```
 
 Before it warms up, the run reads the card's clock a few times while it
-is idle. A locked card stays at its frequency; an unlocked one drops to
-a fraction of it. When the readings match `--lock-clocks`, the report
-records the lock. When they do not, the run says so, prints what it
-read, and continues unlocked.
+is idle. An unlocked card drops to a fraction of its clock; a locked one
+holds a steady clock, which is not always the one asked for (an RTX 5060
+Ti locked at 3090 MHz idles at 2775). When the readings are steady and
+within 80% of `--lock-clocks`, the report records the lock with the clock
+the card held. Otherwise the run says so, prints what it read, and
+continues unlocked.
+
+A lock is a ceiling, not a guarantee. Under a sustained heavy load the
+card runs at its power limit, and that sets the clock: the same RTX 5060
+Ti sits near 2470 MHz at 180 W. What the lock removes is the clock
+dropping between light steps, which is where run-to-run variance comes
+from. Both sides of a comparison run under the same limit, in
+interleaved rounds.
 
 ### WSL2
 

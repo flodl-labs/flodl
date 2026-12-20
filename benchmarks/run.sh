@@ -327,22 +327,31 @@ cleanup_clocks() {
 }
 trap cleanup_clocks EXIT
 
-# Whether the idle card sits at the given frequency: five readings half a
-# second apart, all within 1% of it. An unlocked card drops to a fraction
-# of its clock when idle, so this tells a lock from a card that is busy.
+# Whether the idle card is pinned: five readings half a second apart, all
+# within 1% of the first, and between 80% and 101% of the frequency asked
+# for. An unpinned card drops to a fraction of its clock when idle. A
+# pinned one holds a steady clock, which is not always the one asked for:
+# an RTX 5060 Ti pinned at 3090 MHz idles at 2775. The clock it holds is
+# left in CLOCK_HELD.
 CLOCK_READINGS=""
-clocks_held_at() {
-    local want="$1" got i
+CLOCK_HELD=""
+clocks_pinned_near() {
+    local want="$1" got first="" i
     CLOCK_READINGS=""
+    CLOCK_HELD=""
     for i in 1 2 3 4 5; do
         got=$(nvidia-smi --query-gpu=clocks.gr --format=csv,noheader,nounits 2>/dev/null \
             | head -1 | grep -oE '[0-9]+' | head -1 || true)
         CLOCK_READINGS="$CLOCK_READINGS${got:-?} "
-        if [ -z "$got" ] || [ $((got * 100)) -lt $((want * 99)) ] || [ $((got * 100)) -gt $((want * 101)) ]; then
+        [ -n "$got" ] || return 1
+        [ -n "$first" ] || first="$got"
+        if [ $((got * 100)) -lt $((want * 80)) ] || [ $((got * 100)) -gt $((want * 101)) ] \
+            || [ $((got * 100)) -lt $((first * 99)) ] || [ $((got * 100)) -gt $((first * 101)) ]; then
             return 1
         fi
         sleep 0.5
     done
+    CLOCK_HELD="$first"
     return 0
 }
 
@@ -354,15 +363,16 @@ if [ -n "$LOCK_CLOCKS" ] && [ "$CPU_MODE" -eq 0 ]; then
         echo "=== Locking GPU clocks to ${LOCK_CLOCKS} MHz ==="
         if nvidia-smi -lgc "$LOCK_CLOCKS","$LOCK_CLOCKS" 2>&1; then
             CLOCKS_LOCKED=1
-        elif clocks_held_at "$LOCK_CLOCKS"; then
+        elif clocks_pinned_near "$LOCK_CLOCKS"; then
             # Locking takes root, which a container user does not have. A
-            # lock set on the host shows as a clock that stays at the
-            # frequency while the card is idle.
-            echo "=== GPU clocks already held at ${LOCK_CLOCKS} MHz (locked on the host) ==="
+            # lock set on the host shows as a clock that stays put while
+            # the card is idle.
+            echo "=== GPU clocks pinned on the host: ${LOCK_CLOCKS} MHz asked, ${CLOCK_HELD} MHz held at idle ==="
             CLOCKS_EXTERNAL=1
         else
-            echo "WARNING: Could not lock GPU clocks, and they are not held at ${LOCK_CLOCKS} MHz"
-            echo "         (idle readings: ${CLOCK_READINGS:-none}). Results may show higher variance."
+            echo "WARNING: Could not lock GPU clocks, and the idle card is not holding a clock"
+            echo "         near ${LOCK_CLOCKS} MHz (idle readings: ${CLOCK_READINGS:-none})."
+            echo "         Results may show higher variance."
             echo "         To lock them, on the host: sudo nvidia-smi -lgc ${LOCK_CLOCKS},${LOCK_CLOCKS}"
         fi
     fi
@@ -523,7 +533,7 @@ if [ "$CPU_MODE" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
     elif [ "$CLOCKS_LOCKED" -eq 1 ]; then
         GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz"
     elif [ "$CLOCKS_EXTERNAL" -eq 1 ]; then
-        GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz (host)"
+        GPU_INFO="$GPU_INFO | Clocks locked at ${LOCK_CLOCKS} MHz (host, ${CLOCK_HELD} MHz held at idle)"
     fi
 else
     GPU_INFO="GPU:      CPU-only"
