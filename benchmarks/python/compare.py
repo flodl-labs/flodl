@@ -23,6 +23,12 @@ the verdict says whether the two sides differ by more than their noise.
 Variance is scaled MAD (Median Absolute Deviation × 1.4826), which is
 σ-equivalent for normal distributions but robust to outliers caused by OS
 scheduling, GC pauses, or thermal transients.
+
+With several rounds the uncertainty is that of the delta itself: each
+round runs both sides back to back, so it gives one delta, and σ is the
+spread of those. A side whose rounds sit at two levels then widens the
+uncertainty only as far as it moves the gap. A single-round run has no
+pairs, and combines the two sides' own spreads instead.
 """
 
 import json
@@ -68,14 +74,31 @@ def fmt_time(ms):
     return f"{ms * 1000:.1f} µs" if ms < 1.0 else f"{ms:.2f} ms"
 
 
+def paired_sigma_ms(py, rs):
+    """σ of the difference from its per-round values, in ms per step of
+    PyTorch time, or None when the two sides are not the same rounds.
+
+    The merged results list each side's rounds in the same order, so the
+    n-th entries of the two lists were measured back to back.
+    """
+    rounds = py.get("rounds", 1)
+    a, b = rs.get("run_medians_ms", []), py.get("run_medians_ms", [])
+    if rounds < 2 or rs.get("rounds", 1) != rounds or len(a) != rounds or len(b) != rounds:
+        return None
+    return scaled_mad([(x - y) / y for x, y in zip(a, b)]) * step_ms(py)
+
+
 def compare(py, rs):
     """Return (delta text, verdict) for one row with both sides present."""
     p, r = step_ms(py), step_ms(rs)
     delta = (r - p) / p * 100
-    sp, sr = step_sigma_ms(py), step_sigma_ms(rs)
-    if sp is None or sr is None:
-        return f"{delta:+.0f}%", "—"
-    sigma = max(math.hypot(sp, sr), NOISE_FLOOR * p)
+    sigma = paired_sigma_ms(py, rs)
+    if sigma is None:
+        sp, sr = step_sigma_ms(py), step_sigma_ms(rs)
+        if sp is None or sr is None:
+            return f"{delta:+.0f}%", "—"
+        sigma = math.hypot(sp, sr)
+    sigma = max(sigma, NOISE_FLOOR * p)
     text = f"{delta:+.0f}% ±{sigma / p * 100:.0f}"
     if abs(r - p) <= NOISE_SIGMAS * sigma:
         return text, "within noise"
@@ -188,6 +211,9 @@ def main():
     print(f"  [{label}, each: 3 warmup + 20 measured epochs]")
     print(f"  [time per step; delta = flodl vs PyTorch, negative is flodl faster; "
           f"a verdict needs more than {NOISE_SIGMAS:g}σ]")
+    if n_rounds > 1:
+        print("  [σ is the spread of the delta across rounds, each round giving one "
+              "back-to-back pair]")
     print("  [no loss is shown: the rows train on fixed batches to time a step, and where "
           "those are random the last loss is noise]")
     print()

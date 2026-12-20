@@ -1,160 +1,316 @@
 # Benchmark: flodl vs PyTorch
 
-Ten models, ten interleaved rounds, idle machine. Same architectures, same
-hyperparameters, same CUDA kernels - the only variable is the framework
-overhead.
+28 training rows and 9 optimizer rows, ten interleaved rounds, one idle
+machine. Same architectures, same hyperparameters, same CUDA kernels:
+both frameworks sit on libtorch, so what differs is the work each does
+around the kernels.
 
 > This is a living document. The benchmark suite ships with flodl and runs in
 > Docker - anyone can reproduce these numbers on their own hardware.
 
-## Results (v0.3.0 - April 2026)
+## Results (0.10.0, December 2026)
 
-| Model | PyTorch | flodl | Delta | Py σ | Rs σ | Py alloc | Rs alloc | Py rsrvd | Rs rsrvd |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| transformer | 3183.0 ms | 2199.8 ms | **-31%** | ±0.8 | ±1.0 | 1395 MB | 1358 MB | 1544 MB | 1534 MB |
-| mlp | 291.1 ms | 207.0 ms | **-29%** | ±4.0 | ±1.3 | 440 MB | 401 MB | 466 MB | 418 MB |
-| residual_tower | 406.9 ms | 309.7 ms | **-24%** | ±6.0 | ±3.3 | 400 MB | 382 MB | 466 MB | 392 MB |
-| feedback_fixed | 275.3 ms | 231.3 ms | **-16%** | ±10.0 | ±6.0 | 64 MB | 63 MB | 90 MB | 88 MB |
-| gated_routing | 248.0 ms | 217.3 ms | **-12%** | ±9.7 | ±2.8 | 126 MB | 129 MB | 148 MB | 146 MB |
-| iterative_refine | 230.7 ms | 206.0 ms | **-11%** | ±2.2 | ±3.1 | 196 MB | 195 MB | 234 MB | 214 MB |
-| gru_seq | 1105.1 ms | 1057.5 ms | **-4%** | ±16.7 | ±25.4 | 523 MB | 526 MB | 566 MB | 558 MB |
-| conv_autoenc | 398.2 ms | 395.3 ms | -1% | ±1.1 | ±3.7 | 403 MB | 395 MB | 484 MB | 442 MB |
-| lstm_seq | 692.3 ms | 692.3 ms | 0% | ±23.3 | ±15.2 | 677 MB | 677 MB | 846 MB | 856 MB |
-| convnet | 1298.0 ms | 1298.2 ms | 0% | ±0.3 | ±0.1 | 1102 MB | 1103 MB | 1420 MB | 1484 MB |
+In the tables below PyTorch is written the fastest way we know for each
+row: `fused=True` on Adam where that is faster, attention called directly
+where `nn.MultiheadAttention` costs layout copies. The comparison with
+PyTorch as it is usually written has its own table further down.
 
-**flodl wins 8 of 10 benchmarks, ties 2, and loses none. The two ties
-(convnet, lstm_seq) are compute-bound - both frameworks saturate the GPU,
-confirming identical CUDA kernel dispatch.**
+In short:
 
-### Reading the table
+- **Standard models: parity.** The ten standard and graph-builder models
+  are all within 2% of each other, most within noise.
+- **Loops with a small body: flodl is 15 to 30% faster.** With a heavy
+  body the two meet.
+- **Streaming data loading: flodl is 53 to 54% faster** where the loader
+  sets the pace, by using free VRAM for prefetched batches.
+- **Optimizer step: flodl is 23 to 69% faster than PyTorch's defaults**,
+  and equal to PyTorch's fused Adam and AdamW.
+- **Against PyTorch as usually written: 6 to 28% faster** on the four
+  rows where the usual way is not PyTorch's fastest.
 
-- **Median epoch time** - median of the best run's 20 measured epochs, taken
-  across 10 rounds. Lower is faster.
-- **σ** - scaled MAD (Median Absolute Deviation x 1.4826) across rounds,
-  σ-equivalent for normal data but robust to OS/GC outliers. Lower means
-  more predictable. See [Why MAD, not standard deviation?](#why-mad-not-standard-deviation) below.
-- **alloc** - peak active tensor bytes (`torch.cuda.max_memory_allocated` /
-  `gpu_peak_active_bytes`). This is the memory your tensors actually use.
-- **rsrvd** - peak allocator reservation (`torch.cuda.max_memory_reserved` /
-  `gpu_peak_reserved_bytes`). This is the memory the caching allocator holds.
+All times are for one training step (forward, loss, backward, optimizer
+step). The delta is flodl against PyTorch, negative when flodl is faster,
+with its uncertainty in points. A verdict needs the two sides to differ
+by more than 2σ, where σ is the spread of the delta across the ten
+rounds (see [Statistical model](#statistical-model)).
 
-### Where flodl wins and why
+### Standard models and graph-builder models
 
-The pattern is consistent: the speed advantage tracks framework overhead, not
-CUDA kernel speed.
+| Benchmark | PyTorch | flodl | Delta | Verdict |
+|---|---:|---:|---:|---|
+| mlp | 3.80 ms | 3.79 ms | 0% ±0 | within noise |
+| convnet | 25.62 ms | 25.59 ms | 0% ±0 | within noise |
+| gru_seq | 6.74 ms | 6.76 ms | 0% ±0 | within noise |
+| transformer | 42.91 ms | 43.00 ms | 0% ±0 | within noise |
+| lstm_seq | 7.87 ms | 7.85 ms | 0% ±0 | within noise |
+| conv_autoenc | 7.59 ms | 7.49 ms | **-1% ±0** | flodl faster |
+| resnet20 | 3.49 ms | 3.45 ms | **-1% ±1** | flodl faster |
+| residual_tower | 4.19 ms | 4.20 ms | 0% ±0 | within noise |
+| gated_routing | 1.07 ms | 1.05 ms | -2% ±1 | within noise |
+| iterative_refine | 2.31 ms | 2.29 ms | -1% ±0 | within noise |
 
-**Dispatch-bound models** (transformer -31%, mlp -29%): These models make
-many calls to relatively small GPU kernels. PyTorch's path through Python
-dispatch, TorchScript, and into C++ adds 3-5us per op. flodl calls
-libtorch directly via FFI. When a model chains hundreds of ops per epoch,
-that overhead compounds.
+These rows are bound by the GPU: both sides launch the same kernels and
+the time between launches is too small to show. `residual_tower`,
+`gated_routing` and `iterative_refine` are built with flodl's graph
+builder and compared with hand-written `nn.Module` code, so the same
+table says the graph engine adds no measurable cost.
 
-**Graph-builder architectures** (residual_tower -24%, feedback_fixed -16%,
-gated_routing -12%, iterative_refine -11%): flodl's `Graph::build()`
-pre-computes a flat Vec-indexed routing table. Forward dispatch is array
-indexing - no HashMap lookups, no dynamic allocation. Gate combination uses
-vectorized stack+broadcast+sum (3 kernels regardless of expert count).
+### Loops
 
-**Fused RNN** (gru_seq -4%): Both frameworks call the same cuDNN fused kernel
-for GRU sequences. The small gap comes from flodl's cached parameter
-tensors on the C++ side, eliminating per-forward parameter collection
-and FFI marshalling.
+| Benchmark | PyTorch | flodl | Delta | Verdict |
+|---|---:|---:|---:|---|
+| feedback_fixed | 960.7 µs | 753.0 µs | **-22% ±5** | flodl faster |
+| loop_until | 1.32 ms | 1.02 ms | **-23% ±5** | flodl faster |
+| loop_until_heavy | 22.55 ms | 22.53 ms | 0% ±0 | within noise |
+| loop_mask | 2.09 ms | 1.78 ms | **-15% ±1** | flodl faster |
+| loop_mask_heavy | 27.82 ms | 27.89 ms | 0% ±0 | within noise |
+| loop_depth | 1.08 ms | 754.4 µs | **-30% ±2** | flodl faster |
+| looped_transformer | 15.89 ms | 16.04 ms | +1% ±0 | within noise |
 
-**Compute-bound ties** (convnet 0%, lstm_seq 0%): These models spend
->99% of time inside cuDNN kernels. Framework overhead is invisible. The tie
-proves both frameworks dispatch identical CUDA kernels - the speed advantage
-appears precisely where framework overhead dominates.
+`feedback_fixed`, `loop_until`, `loop_mask` and `loop_depth` run one small
+layer 4 to 16 times per step: a step is about a millisecond, bound by
+kernel launches and host work, and that is where a compiled host loop
+shows. The `_heavy` rows run the same loops over a much larger body
+(21M parameters against 0.8M),
+and `looped_transformer` loops a transformer block: there the body is the
+cost and the two sides meet. `looped_transformer` is 0.9% slower on flodl
+in every round, which the 0.5% noise floor keeps under a verdict.
 
-### Variance: what the σ column tells you
+### Captured CUDA graphs
 
-Variance reports the run-to-run consistency of each framework. Lower σ means
-more predictable epoch times.
+| Benchmark | PyTorch | flodl | Delta | Verdict |
+|---|---:|---:|---:|---|
+| mlp_graph | 3.76 ms | 3.76 ms | 0% ±1 | within noise |
+| gated_routing_graph | 1.13 ms | 1.11 ms | **-2% ±0** | flodl faster |
+| feedback_fixed_graph | 679.6 µs | 681.1 µs | 0% ±0 | within noise |
 
-On dispatch-bound models, flodl shows 1.5-3.5x tighter variance: gated_routing
-(3.5x), mlp (3.1x), convnet (3.0x), residual_tower (1.8x). This comes from
-Rust's deterministic execution model: no garbage collector pauses, no
-interpreter overhead jitter, deterministic `Drop` order.
+The whole step is captured once into a CUDA graph and replayed. A replay
+runs no framework code, so both sides issue the same kernels and the
+times meet.
 
-On fused-kernel workloads (GRU, LSTM, conv_autoenc), both frameworks show
-similar variance because cuDNN dominates execution time. The variance
-that remains is inherent to GPU scheduling, not framework overhead.
+### Data pipeline (CIFAR-10)
 
-For distributed training, tight variance means synchronization barriers
-spend less time waiting for the slowest worker. On dispatch-bound
-architectures, every node finishing within ±3ms instead of ±10ms improves
-effective throughput scaling.
+| Benchmark | PyTorch | flodl | Delta | Verdict |
+|---|---:|---:|---:|---|
+| cifar_static | 6.84 ms | 6.75 ms | **-1% ±0** | flodl faster |
+| cifar_resident | 7.01 ms | 6.85 ms | **-2% ±0** | flodl faster |
+| cifar_streaming | 7.03 ms | 6.91 ms | **-2% ±0** | flodl faster |
+| cifar_light_static | 294.2 µs | 234.1 µs | **-20% ±4** | flodl faster |
+| cifar_light_resident | 502.4 µs | 314.3 µs | **-37% ±6** | flodl faster |
+| cifar_light_streaming | 973.5 µs | 461.8 µs | **-53% ±1** | flodl faster |
+| loader_resident | 101.4 µs | 101.8 µs | 0% ±1 | within noise |
+| loader_streaming | 861.7 µs | 398.3 µs | **-54% ±1** | flodl faster |
 
-The deployment story compounds this: the flodl benchmark Docker image is
-26.86 GB vs PyTorch's 38.45 GB - 30% smaller. No Python, no pip, no PyTorch
-distribution, just the Rust binary and libtorch. On clusters with cold starts
-or shared storage, 12 GB less per node adds up.
+- The `cifar_*` rows train ResNet-20, about 7 ms of GPU time per step.
+  Both pipelines deliver a batch faster than that, so the model sets the
+  pace.
+- The `cifar_light_*` rows train a model the GPU finishes in well under a
+  millisecond, so the pipeline sets the pace. `loader_*` is the loader
+  alone.
+- **Read the streaming rows for what they are.** Each side follows its
+  own documented path and the paths do different work: flodl gathers
+  tensors parsed once and augments on the GPU; PyTorch's workers convert
+  each image to PIL and augment on the CPU, with the fastest of 0, 4, 8
+  and 16 workers reported. CIFAR needs no image decoding, so these rows
+  say nothing about JPEG data.
+- **flodl's streaming loader fills free VRAM with prefetched batches**,
+  up to a cap (90% by default), re-probed every epoch. Its peak on these
+  rows is 650 to 1,100 MB above PyTorch's (see [Memory](#memory)): that
+  is memory the card had free, put to use, not a requirement. With less
+  room it prefetches less, and with more it goes further ahead.
+- `cifar_light_static` and `cifar_light_resident` are noisy on the
+  PyTorch side, whose rounds alternate between two levels (about 106 and
+  147 ms per epoch on the first). flodl is the faster side in every
+  round of both, but the size of the gap moves with the level PyTorch
+  lands on, which is what their wider uncertainty says.
 
-### Why MAD, not standard deviation?
+### PyTorch as usually written
 
-Standard deviation is sensitive to outliers. In GPU benchmarking on
-shared-driver environments (WSL2, background OS scheduling), occasional
-rounds spike by 50-170% due to GC pauses, thermal transients, or CUDA
-scheduling stalls. These spikes inflate standard deviation far beyond the
-true run-to-run variability.
+| Benchmark | Usual way | PyTorch, usual | PyTorch, fastest | flodl | Delta vs usual |
+|---|---|---:|---:|---:|---:|
+| mlp | default Adam | 5.24 ms | 3.80 ms | 3.79 ms | **-28% ±0** |
+| transformer | nn.MultiheadAttention, default Adam | 47.58 ms | 42.91 ms | 43.00 ms | **-10% ±0** |
+| residual_tower | default Adam | 5.44 ms | 4.19 ms | 4.20 ms | **-23% ±0** |
+| looped_transformer | nn.MultiheadAttention | 17.11 ms | 15.89 ms | 16.04 ms | **-6% ±0** |
 
-Scaled MAD (Median Absolute Deviation x 1.4826) is σ-equivalent for
-normally distributed data, but treats outlier rounds as what they are:
-interference from outside the benchmark, not real framework variance.
+Two habits cost PyTorch time on these rows, and neither is a mistake:
 
-Both frameworks benefit: Python's garbage collector fires at unpredictable
-intervals, creating 2-3 spiked rounds per benchmark (50-170% above median).
-Rust has rarer but occasionally larger spikes from CUDA scheduling stalls.
-Standard deviation would exaggerate whichever spike pattern is largest;
-MAD reports the steady-state behavior of both frameworks honestly.
+- **`torch.optim.Adam(params)`** uses PyTorch's default kernel, which
+  issues several batched operations per step. `fused=True` does the
+  update in one kernel. flodl's Adam picks its kernel by tensor size and
+  needs no flag.
+- **`nn.MultiheadAttention`** repacks its projection weights and moves
+  the sequence axis around the attention call. Calling
+  `F.scaled_dot_product_attention` from a hand-written module skips both
+  copies, which is how flodl's attention is built.
 
-To validate the choice: the full per-round JSON data is published in
-`benchmarks/rounds/`. Anyone can compute both metrics and see the outliers
-for themselves.
+### Optimizer step alone
+
+`step()` with no forward and no backward, on ResNet-20's 65 parameter
+tensors.
+
+| Optimizer | PyTorch | flodl | Delta | Verdict |
+|---|---:|---:|---:|---|
+| sgd | 145.5 µs | 51.1 µs | **-65% ±0** | flodl faster |
+| adam | 262.3 µs | 169.1 µs | **-36% ±0** | flodl faster |
+| adamw | 270.5 µs | 207.2 µs | **-23% ±0** | flodl faster |
+| adam_fused | 169.9 µs | 169.1 µs | 0% ±0 | within noise |
+| adamw_fused | 207.8 µs | 207.1 µs | 0% ±0 | within noise |
+| rmsprop | 182.1 µs | 103.2 µs | **-43% ±0** | flodl faster |
+| adagrad | 247.6 µs | 97.7 µs | **-61% ±0** | flodl faster |
+| nadam | 428.5 µs | 134.2 µs | **-69% ±0** | flodl faster |
+| radam | 336.1 µs | 115.8 µs | **-66% ±0** | flodl faster |
+
+On many small tensors a step is all framework: the same elementwise
+updates, issued as a few batched kernels or as a loop over tensors. The
+`_fused` rows give PyTorch `fused=True`, and the two sides then run the
+same kernel.
+
+### Run-to-run spread
+
+σ of each row across the ten rounds, as a share of its step time (scaled
+MAD, see [Statistical model](#statistical-model)).
+
+| Benchmark | PyTorch σ | flodl σ |
+|---|---:|---:|
+| mlp | 0.20% | 0.14% |
+| convnet | 0.04% | 0.13% |
+| gru_seq | 0.25% | 0.52% |
+| transformer | 0.07% | 0.09% |
+| lstm_seq | 0.04% | 0.15% |
+| conv_autoenc | 0.09% | 0.04% |
+| resnet20 | 0.26% | 0.11% |
+| residual_tower | 0.02% | 0.02% |
+| gated_routing | 1.17% | 0.43% |
+| iterative_refine | 0.47% | 0.66% |
+| feedback_fixed | 4.99% | 1.16% |
+| loop_until | 3.27% | 1.31% |
+| loop_until_heavy | 0.19% | 0.19% |
+| loop_mask | 0.67% | 0.71% |
+| loop_mask_heavy | 0.17% | 0.14% |
+| loop_depth | 5.05% | 1.32% |
+| looped_transformer | 0.05% | 0.04% |
+| mlp_graph | 0.05% | 0.06% |
+| gated_routing_graph | 0.25% | 0.09% |
+| feedback_fixed_graph | 0.13% | 0.26% |
+| cifar_static | 0.08% | 0.28% |
+| cifar_resident | 0.21% | 0.29% |
+| cifar_streaming | 0.20% | 0.23% |
+| cifar_light_static | 10.98% | 9.86% |
+| cifar_light_resident | 12.10% | 2.84% |
+| cifar_light_streaming | 0.71% | 0.96% |
+| loader_resident | 0.55% | 0.37% |
+| loader_streaming | 0.74% | 1.69% |
+
+- **On the rows with a short step flodl is 2.5 to 4 times steadier**:
+  `feedback_fixed`, `loop_until`, `loop_depth`, `gated_routing`,
+  `cifar_light_resident`. These are the rows where host work is a visible
+  share of the step, and a compiled host with deterministic memory
+  release does that work in the same time each round.
+- **On the GPU-bound rows both sides are within 0.5%** and neither is
+  consistently steadier: the spread left there belongs to the GPU.
+- `loader_streaming` is the one row where flodl is clearly the less
+  steady of the two (1.7% against 0.7%).
+
+### Memory
+
+Peak VRAM, allocated (tensors in use) and reserved (held by the caching
+allocator). Both frameworks use libtorch's allocator, so the figures
+compare directly.
+
+| Benchmark | PyTorch alloc | flodl alloc | PyTorch reserved | flodl reserved |
+|---|---:|---:|---:|---:|
+| mlp | 402 MB | 401 MB | 406 MB | 418 MB |
+| convnet | 1102 MB | 1103 MB | 1420 MB | 1412 MB |
+| gru_seq | 523 MB | 520 MB | 566 MB | 558 MB |
+| transformer | 1298 MB | 1294 MB | 1448 MB | 1464 MB |
+| lstm_seq | 677 MB | 677 MB | 840 MB | 840 MB |
+| conv_autoenc | 404 MB | 396 MB | 462 MB | 456 MB |
+| resnet20 | 196 MB | 196 MB | 238 MB | 238 MB |
+| residual_tower | 383 MB | 382 MB | 404 MB | 404 MB |
+| gated_routing | 126 MB | 129 MB | 148 MB | 148 MB |
+| iterative_refine | 196 MB | 195 MB | 234 MB | 234 MB |
+| feedback_fixed | 64 MB | 63 MB | 90 MB | 88 MB |
+| loop_until | 64 MB | 63 MB | 88 MB | 88 MB |
+| loop_until_heavy | 572 MB | 570 MB | 586 MB | 578 MB |
+| loop_mask | 68 MB | 68 MB | 92 MB | 94 MB |
+| loop_mask_heavy | 599 MB | 601 MB | 612 MB | 626 MB |
+| loop_depth | 68 MB | 68 MB | 92 MB | 94 MB |
+| looped_transformer | 513 MB | 531 MB | 568 MB | 580 MB |
+| mlp_graph | 411 MB | 394 MB | 490 MB | 488 MB |
+| gated_routing_graph | 161 MB | 144 MB | 300 MB | 232 MB |
+| feedback_fixed_graph | 124 MB | 107 MB | 238 MB | 198 MB |
+| cifar_static | 1475 MB | 874 MB | 1598 MB | 992 MB |
+| cifar_resident | 879 MB | 862 MB | 1012 MB | 978 MB |
+| cifar_streaming | 292 MB | 1382 MB | 434 MB | 1516 MB |
+| cifar_light_static | 1273 MB | 672 MB | 1374 MB | 752 MB |
+| cifar_light_resident | 682 MB | 664 MB | 780 MB | 738 MB |
+| cifar_light_streaming | 94 MB | 793 MB | 194 MB | 876 MB |
+| loader_resident | 683 MB | 664 MB | 780 MB | 734 MB |
+| loader_streaming | 89 MB | 739 MB | 192 MB | 830 MB |
+
+Outside the data rows the two sides allocate the same within a few
+percent. On the data rows the loaders differ by design: flodl's streaming
+loader prefetches into free VRAM (above), while on the `_static` rows the
+PyTorch side holds about 600 MB more.
+
+## Compared with the 0.3.0 report
+
+The previous report (0.3.0, April 2026) showed flodl 31% faster on
+`transformer`, 29% on `mlp` and 24% on `residual_tower`. Those leads are
+not in the main table any more, and the reason is on the PyTorch side of
+the suite, not a regression:
+
+- That suite ran PyTorch as usually written. `mlp` and `residual_tower`
+  were measuring PyTorch's default Adam kernel, `transformer` that and
+  `nn.MultiheadAttention`'s copies.
+- This one gives PyTorch its fastest form in the main table and reports
+  the usual form beside it, where the same leads reappear at 28%, 23%
+  and 10%.
+
+The honest summary is the one at the top: on a GPU-bound model the two
+frameworks run at the same speed, because they run the same kernels.
+flodl is faster where the host has work to do between kernels, and where
+PyTorch's defaults leave time on the table that flodl's do not.
+
+The raw data of the 0.3.0 run stays in
+`benchmarks/published/2026-03-31-v0.3.0/`.
 
 ## What was measured
 
-### Tier 1 - Standard architectures
+The full description of every row, and of how the PyTorch side is
+written, is in the suite's
+[README](https://github.com/flodl-labs/flodl/blob/main/benchmarks/README.md).
+In short:
 
-These models use standard nn modules (Linear, Conv2d, LSTM, GRU, MultiheadAttention,
-ConvTranspose2d, activations, normalization). Both sides use identical PyTorch-equivalent code.
+| Group | Rows | What it tests |
+|---|---|---|
+| Standard models | `mlp`, `convnet`, `gru_seq`, `transformer`, `lstm_seq`, `conv_autoenc`, `resnet20` | Standard `nn` modules, identical code on both sides |
+| Graph builder | `residual_tower`, `gated_routing`, `iterative_refine`, `feedback_fixed` | `FlowBuilder` constructs against hand-written `forward()` |
+| Loops | `loop_until`, `loop_mask`, `loop_depth`, their `_heavy` forms, `looped_transformer` | Conditional, per-sample and variable-depth loops |
+| Captured graphs | `mlp_graph`, `gated_routing_graph`, `feedback_fixed_graph` | A whole step replayed from a CUDA graph |
+| Data pipeline | `cifar_*`, `cifar_light_*`, `loader_*` | Loading, augmentation and transfer on CIFAR-10 |
+| Optimizer step | `sgd`, `adam`, `adamw`, `rmsprop`, `adagrad`, `nadam`, `radam` | `step()` alone on 65 tensors |
 
-| Model | Architecture | Params | Batch | What it tests |
-|---|---|---:|---:|---|
-| **mlp** | 5-layer Linear+GELU+LayerNorm (1024->2048->1024) | 16.8M | 256 | Raw matmul + activation throughput |
-| **convnet** | 4-layer Conv2d+BN+MaxPool -> classifier head | 4.0M | 128 | Convolution pipeline, cuDNN dispatch |
-| **gru_seq** | 50-step GRU -> linear projection | 1.3M | 128 | Fused RNN sequence throughput |
-| **transformer** | 4-layer encoder (MHA+FFN+LayerNorm+residual) | ~25M | 32 | Attention throughput, cross-entropy loss |
-| **lstm_seq** | 2-layer LSTM -> linear projection | ~2.5M | 128 | Fused LSTM throughput |
-| **conv_autoenc** | Conv2d encoder + ConvTranspose2d decoder | ~3.5M | 64 | Transposed convolution, image reconstruction |
+Outside the data rows, every row trains on batches generated once and
+left on the device, with Adam at lr=1e-3. No loss is reported: a model
+memorises fixed random batches, and where a run stands on that cliff at
+its last epoch is noise.
 
-### Tier 2 - Graph builder architectures
-
-These models use flodl's `FlowBuilder` (residual connections, gated routing,
-loops). The PyTorch equivalents use manual `forward()` implementations with
-the same architecture.
-
-| Model | Architecture | Params | Batch | What it tests |
-|---|---|---:|---:|---|
-| **residual_tower** | 12 residual blocks via `.also()` | 14.7M | 256 | Skip-connection overhead, deep graphs |
-| **gated_routing** | 8-expert MoE via `.gate(SoftmaxRouter)` | 2.6M | 256 | Soft routing, vectorized gate combination |
-| **iterative_refine** | Encoder -> 8-step `.loop_body().for_n()` -> decoder | 3.2M | 256 | Fixed-iteration loop overhead |
-| **feedback_fixed** | Encoder -> 10-step feedback loop -> decoder | 0.8M | 128 | Recurrent loop with smaller model |
-
-All models use Adam optimizer with lr=1e-3, MSE loss (or cross-entropy for
-transformer), and random synthetic data. Each epoch runs 50 batches.
+The suite does not enable mixed precision or channels-last on either
+side.
 
 ## Methodology
 
 ### Publication-grade protocol
 
-The benchmark suite is designed for reproducibility and statistical rigor:
-
 1. **Interleaved rounds** - 10 rounds alternate Rust-first/Python-first to
    distribute thermal drift and background noise equally.
 
-2. **GPU clocks** - locked at 3090 MHz (RTX 5060 Ti default applications
-   clock). On non-WSL systems, the suite auto-detects and locks the GPU
-   clock; on WSL2, clock locking requires the host-side PowerShell script.
+2. **GPU clocks** - locked on the host with `nvidia-smi -lgc 3090,3090`.
+   The card then holds 2775 MHz at idle instead of dropping to a few
+   hundred, which is what the lock is for. Under a sustained heavy load
+   it runs at its 180 W power limit, near 2470 MHz, on both sides alike.
 
 3. **Multi-run best-of** - each round runs 4 complete passes (1 warmup + 3
    measured). The best run's median is reported, filtering process-level noise.
@@ -165,11 +321,12 @@ The benchmark suite is designed for reproducibility and statistical rigor:
 5. **GPU warmup** - 15 seconds of synthetic GPU load before any measurement
    to stabilize thermal state and clocks.
 
-6. **Idle machine** - system rebooted, non-essential services stopped, display
-   off. No user processes competing for resources.
+6. **Idle machine** - no other workload on the GPU or the CPU for the
+   length of the run, which was one uninterrupted session of 7 h 19.
 
-7. **Docker isolation** - both frameworks run in the same container image with
-   identical CUDA toolkit, libtorch, and system libraries.
+7. **Docker isolation** - both frameworks run in the same container
+   image. Each side loads the cuBLAS its own distribution ships, and the
+   run checks they are the same build (12.8.4 here).
 
 8. **Peak VRAM tracking** - VRAM measured via `gpu_reset_peak_stats()` /
    `gpu_peak_active_bytes()`, matching `torch.cuda.max_memory_allocated()`
@@ -179,111 +336,47 @@ The benchmark suite is designed for reproducibility and statistical rigor:
 
 For N rounds, each with best-of-K runs:
 
-- **Reported median** = median of N best-run medians (one per round)
-- **Reported σ** = scaled MAD of N best-run medians (MAD x 1.4826, σ-equivalent
-  for normal distributions)
+- **Reported time** = median of N best-run medians (one per round),
+  divided by the steps per epoch
+- **Reported delta** = flodl's reported time against PyTorch's
+- **Its uncertainty σ** = scaled MAD (MAD x 1.4826, σ-equivalent for
+  normal distributions) of the N per-round deltas, with a floor of 0.5%
+  so a handful of identical samples cannot make a difference look real
+- **Verdict** = `flodl faster` or `PyTorch faster` when the delta is
+  more than 2σ, `within noise` otherwise
 
-This gives N independent samples (one per round) for robust statistics. Scaled
-MAD resists the outlier rounds that inflate stdev on shared-driver environments
-(WSL2, background OS scheduling), while remaining directly comparable to
-standard deviation for well-behaved data.
+Each round runs both frameworks back to back, so it gives one delta, and
+the uncertainty of the comparison is the spread of those ten. Combining
+each side's own spread instead overstates it when one side's rounds sit
+at two levels: on `cifar_light_static` that gave -20% ±13 and no
+verdict, though flodl was faster in all ten rounds, where the per-round
+deltas give -20% ±4. The rule was changed to the paired one after this
+run was measured and applies to every row; it changed that one verdict
+and no delta. Each side's own spread is in
+[Run-to-run spread](#run-to-run-spread).
+
+Scaled MAD treats an outlier round as what it is, interference from
+outside the benchmark, where a standard deviation would be inflated by
+it. The per-round data is published, so both can be computed.
 
 ### Environment
 
 | Component | Version |
 |---|---|
-| flodl | 0.3.0 |
+| flodl | 0.10.0 (commit `a266e26a`) |
 | PyTorch | 2.10.0+cu128 |
-| Rust | 1.94.0 |
-| CUDA | 12.8 (runtime) |
+| Rust | 1.100.1 |
+| CUDA | 12.8 (runtime), cuBLAS 12.8.4 on both sides |
 | GPU | NVIDIA GeForce RTX 5060 Ti (16 GB) |
-| Driver | 595.79 |
-| OS | Ubuntu 24.04 (Docker on WSL2) |
-| CPU | AMD Ryzen 7 7800X3D |
-
-## Why flodl is faster
-
-The speed advantage comes from eliminating framework overhead, not from
-different CUDA kernels. Both frameworks call the same libtorch C++ backend.
-The difference is what happens between kernel launches:
-
-### Host-side dispatch elimination
-
-PyTorch's forward pass goes through Python -> TorchScript dispatch -> C++.
-flodl calls libtorch directly from Rust via FFI. For models with many small
-operations (MLP, transformer, residual tower, routing), the per-op dispatch
-overhead dominates - hence the 24-31% improvement.
-
-For compute-bound models (convnet, lstm_seq), both frameworks spend >99% of
-time in cuDNN kernels and the dispatch overhead is invisible - hence the
-0% delta.
-
-### Fused operations
-
-| Operation | PyTorch | flodl |
-|---|---|---|
-| Adam step | N*4 kernel launches (per-parameter) | 1 fused multi-tensor kernel (`_fused_adamw_`) |
-| Gradient clipping | 2N kernels (norm + scale per param) | 2 kernels total (`_foreach_norm` + `_foreach_mul_`) |
-| zero_grad | N zeroing kernels | set_to_none (no kernel) |
-| RNN params | Per-forward tensor collection | C++ cached handle (`RnnParams`) |
-
-With N = hundreds of parameters, this adds up every batch.
-
-### Fused RNN kernels
-
-Both frameworks call cuDNN's fused `at::lstm()` / `at::gru()` - a single
-kernel for the entire sequence across all layers. flodl additionally caches
-the packed parameter tensors on the C++ side (`RnnParams` handle), eliminating
-per-forward parameter collection, FFI array marshalling, and `std::vector`
-reconstruction. This is the same strategy as PyTorch's
-`flatten_parameters()` but without the pointer-validation overhead.
-
-### Pre-computed graph routing
-
-flodl's `Graph::build()` pre-computes a flat Vec-indexed routing table.
-Forward pass dispatch is array indexing - no HashMap lookups, no dynamic
-allocation. Gate combination uses vectorized stack+broadcast+sum (3 kernels
-regardless of expert count).
-
-### Memory predictability
-
-Rust's ownership model means tensor memory is freed deterministically at scope
-exit. No GC pauses, no deferred deallocation, no memory pressure spikes. This
-contributes to the tighter variance on dispatch-bound architectures where
-host-side memory management has time to matter between kernel launches.
-
-## Optimizations since v0.1.1
-
-The first published benchmark (v0.1.1, March 18, 2026) measured 19% faster
-than PyTorch on a real FBRL training workload. Since then, significant
-optimization work has been done:
-
-| Optimization | What it does | Impact |
-|---|---|---|
-| **Fused Adam/AdamW** | Single multi-tensor CUDA kernel for the full optimizer step | Eliminates N*4 per-parameter kernel launches |
-| **Foreach ops** | 7 batched tensor operations (`foreach_zero_`, `foreach_norm`, `foreach_mul_scalar_`, etc.) | Single kernel for N parameters |
-| **Fused gradient clipping** | `clip_grad_norm` via `_foreach_norm` + `_foreach_mul_` | 2 kernels instead of 2N |
-| **Fused RNN** | `at::lstm()` / `at::gru()` - single cuDNN kernel for full sequence | Eliminates N*L per-timestep cell dispatch |
-| **RNN param caching** | C++ `RnnParams` handle caches packed parameter tensors | Zero per-forward FFI overhead for LSTM/GRU |
-| **CUDA Graphs** | Capture/replay kernel sequences, eliminating CPU dispatch overhead | Available for static-shape workloads |
-| **Automatic mixed precision** | `AutocastGuard` / `autocast()` + `GradScaler` for fp16/bf16 | Up to 3x on Tensor Core GPUs |
-| **Channels-last memory** | NHWC layout for Conv2d on Tensor Core GPUs | 8-35% for convolution-heavy models |
-| **Async device transfer** | `pin_memory()` + `copy_(non_blocking)` + `to_device_async()` | Overlaps data transfer with computation |
-| **Pre-computed graph routing** | Vec-indexed routing, cached execution buffers | Zero allocation in forward pass |
-| **Loop fast-path** | Direct `forward()` call when loop body has no refs | Eliminates HashMap overhead per iteration |
-| **Vectorized gate combination** | Stack+broadcast+sum for MoE routing | 3 kernels regardless of expert count |
-
-These optimizations are automatic - users get them without changing their
-training code. The benchmark suite does not enable CUDA Graphs, mixed
-precision, or channels-last format to ensure a fair apples-to-apples
-comparison with standard PyTorch.
+| Driver | 595.112.07 |
+| OS | Ubuntu 24.04 container on native Linux |
+| CPU | AMD Ryzen 9 9900X |
 
 ## Earlier benchmark: FBRL letter model (v0.1.1)
 
-> **Note:** This benchmark was run with flodl v0.1.1 before the optimizations
-> listed above. It measures a different thing - real end-to-end training of a
-> non-trivial model, including data loading, checkpointing, and a live
-> dashboard.
+> **Note:** This benchmark was run with flodl v0.1.1. It measures a
+> different thing: real end-to-end training of a non-trivial model,
+> including data loading, checkpointing, and a live dashboard.
 
 | Metric | PyTorch 2.5.1 | flodl 0.1.1 | Delta |
 |--------|--------------|-------|-------|
@@ -308,8 +401,6 @@ Full details, raw data, and reproduction steps at
 
 ## Reproduce
 
-### Synthetic benchmark suite
-
 The benchmark suite runs entirely in Docker. No local Rust or Python
 installation required.
 
@@ -321,28 +412,25 @@ cd flodl
 fdl bench
 
 # Publication benchmark (10 interleaved rounds, 15s warmup)
-fdl bench publish
+sudo nvidia-smi -lgc 3090,3090          # lock the clocks, on the host
+fdl bench publish --lock-clocks 3090
+sudo nvidia-smi -rgc                    # unlock, when done
+
+# A publication run takes hours: stop it with Ctrl-C, continue later
+fdl bench --resume latest
 
 # CPU-only
 fdl bench cpu
-
-# Custom configuration
-fdl bench publish --rounds 20 --lock-clocks 2407 --output benchmarks/report.txt
 ```
 
-`fdl bench --help` lists every available flag - the schema is published by
-`benchmarks/run.sh --fdl-schema` and auto-cached on first use.
-
-Each round runs the full Rust suite then the full Python suite (alternating
-order). Results are merged across rounds with median-of-medians aggregation.
-The final report includes environment metadata, per-model results with σ, and
-VRAM tracking.
+`fdl bench --help` lists every available flag.
 
 ### What you need
 
 - Docker with NVIDIA Container Toolkit (for GPU benchmarks)
-- `make`
 - An NVIDIA GPU (any generation - the suite adapts)
+- The CIFAR-10 binary files for the data rows (any
+  `fdl ddp-bench --model resnet` run stages them)
 
 The Docker image includes Rust, Python, PyTorch, libtorch, and all
 dependencies. First build takes ~15 minutes; subsequent runs reuse the cached
@@ -350,9 +438,9 @@ image.
 
 ### Raw data
 
-The rounds behind the table above are committed in
-`benchmarks/published/2026-03-31-v0.3.0/`: one JSON file per round and per
-framework with full per-epoch timings, VRAM measurements and model
+The rounds behind the tables above are committed in
+`benchmarks/published/2026-12-20-a266e26a/`: one JSON file per round and
+per framework with full per-epoch timings, VRAM measurements and model
 metadata, the merged results, and the report.
 
 A run of your own writes the same files to `benchmarks/runs/<timestamp>/`,

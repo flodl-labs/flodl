@@ -673,32 +673,40 @@ code for every op, module, and pattern.
 
 ## Performance
 
-Same CUDA kernels as PyTorch - the difference comes from what happens
-*between* kernel launches. Ten models, ten interleaved rounds, locked GPU
-clocks (RTX 5060 Ti, v0.3.0 vs PyTorch 2.10.0; a fresh run on 0.9.0
-follows the release):
+Same CUDA kernels as PyTorch, so on a GPU-bound model the two run at the
+same speed. flodl is faster where the host has work to do between
+kernels, and where PyTorch's defaults leave time on the table. 28
+training rows, ten interleaved rounds, locked GPU clocks (RTX 5060 Ti,
+flodl 0.10.0 vs PyTorch 2.10.0). Time per training step:
 
-| Model | PyTorch | flodl | Delta |
+| | PyTorch | flodl | Delta |
 |---|---:|---:|---:|
-| transformer | 3183.0 ms | 2199.8 ms | **-31%** |
-| mlp | 291.1 ms | 207.0 ms | **-29%** |
-| residual_tower | 406.9 ms | 309.7 ms | **-24%** |
-| feedback_fixed | 275.3 ms | 231.3 ms | **-16%** |
-| gated_routing | 248.0 ms | 217.3 ms | **-12%** |
-| iterative_refine | 230.7 ms | 206.0 ms | **-11%** |
-| gru_seq | 1105.1 ms | 1057.5 ms | **-4%** |
-| conv_autoenc | 398.2 ms | 395.3 ms | -1% |
-| lstm_seq | 692.3 ms | 692.3 ms | 0% |
-| convnet | 1298.0 ms | 1298.2 ms | 0% |
+| **Against PyTorch written the fastest way** | | | |
+| mlp | 3.80 ms | 3.79 ms | 0% |
+| convnet | 25.62 ms | 25.59 ms | 0% |
+| transformer | 42.91 ms | 43.00 ms | 0% |
+| resnet20 | 3.49 ms | 3.45 ms | -1% |
+| feedback_fixed (10-pass loop) | 960.7 µs | 753.0 µs | **-22%** |
+| loop_until (conditional loop) | 1.32 ms | 1.02 ms | **-23%** |
+| loop_depth (depth set per step) | 1.08 ms | 754.4 µs | **-30%** |
+| cifar_light_streaming (streaming loader) | 973.5 µs | 461.8 µs | **-53%** |
+| **Against PyTorch as usually written** | | | |
+| mlp (default Adam) | 5.24 ms | 3.79 ms | **-28%** |
+| residual_tower (default Adam) | 5.44 ms | 4.20 ms | **-23%** |
+| transformer (`nn.MultiheadAttention`, default Adam) | 47.58 ms | 43.00 ms | **-10%** |
 
-Wins 8 of 10, ties 2, zero regressions. The ties (convnet, lstm_seq) are
-compute-bound - both frameworks saturate the GPU, confirming identical
-CUDA kernels. The gap appears where framework overhead matters:
-dispatch-bound architectures (transformer -31%, mlp -29%), graph routing
-(residual_tower -24%), and recurrent loops (feedback_fixed -16%).
+- **Standard models: parity** with PyTorch at its fastest (`fused=True`
+  Adam, attention called directly). flodl needs no flag to get there.
+- **Small-bodied loops: 15 to 30% faster.** With a heavy loop body the
+  two meet.
+- **Streaming data loading: 53% faster** on CIFAR-10 where the loader
+  sets the pace, by filling free VRAM with prefetched batches.
+- **Optimizer step alone: 23 to 69% faster** than PyTorch's defaults,
+  equal to its fused Adam.
 
-**[Benchmark Report](https://github.com/flodl-labs/flodl/blob/main/docs/benchmark.md)** |
-[Interactive dashboard](https://flodl.dev/benchmark)
+**[Benchmark Report](https://github.com/flodl-labs/flodl/blob/main/docs/benchmark.md)**
+(every row, spread, memory, method, raw data) |
+[Benchmark page](https://flodl.dev/benchmark)
 
 ### Multi-GPU (DDP)
 

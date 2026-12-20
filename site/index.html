@@ -1,8 +1,8 @@
 ---
 layout: default
 title: flodl
-description: "A Rust deep learning framework on libtorch. Fluent graph API, heterogeneous multi-GPU DDP that beats published baselines, up to 31% faster than PyTorch. One curl to try it."
-last_modified_at: 2026-04-28T21:22:12+02:00
+description: "A Rust deep learning framework on libtorch. Fluent graph API, heterogeneous multi-GPU DDP that beats published baselines, PyTorch's best speed by default. One curl to try it."
+last_modified_at: 2026-12-20T20:08:02+01:00
 ---
 {%- assign guide_current = '/guide/' | append: site.data.guide_versions.current -%}
 
@@ -12,7 +12,7 @@ last_modified_at: 2026-04-28T21:22:12+02:00
 
   <p class="tagline">
     A Rust deep learning framework on libtorch.<br>
-    Fluent graph API. Heterogeneous multi-GPU DDP. Up to 31% faster than PyTorch.
+    Fluent graph API. Heterogeneous multi-GPU DDP. PyTorch's best speed, by default.
     <br>One curl to try it.
   </p>
 
@@ -277,28 +277,30 @@ commands:
 
 <!-- Speed: single GPU -->
 <section class="section" style="text-align: center;">
-  <h2 class="section-title">Up to 31% faster than PyTorch</h2>
+  <h2 class="section-title">PyTorch's best speed, by default</h2>
   <p class="section-sub">
-    10 models, 10 interleaved rounds, locked GPU clocks.
-    flodl wins 8 of 10, ties 2, zero regressions.
+    28 training rows, 10 interleaved rounds, locked GPU clocks.
+    Parity with PyTorch tuned by hand; ahead of PyTorch as usually written,
+    on loops, and on streaming data.
   </p>
 
   <div class="bench-table" style="max-width: 680px; margin: 1.5rem auto; text-align: left;">
     <table>
       <thead>
-        <tr><th>Model</th><th>PyTorch</th><th>flodl</th><th>Delta</th></tr>
+        <tr><th>Per training step</th><th>PyTorch</th><th>flodl</th><th>Delta</th></tr>
       </thead>
       <tbody>
-        <tr><td>transformer</td><td>3183.0 ms</td><td>2199.8 ms</td><td><strong>-31%</strong></td></tr>
-        <tr><td>mlp</td><td>291.1 ms</td><td>207.0 ms</td><td><strong>-29%</strong></td></tr>
-        <tr><td>residual_tower</td><td>406.9 ms</td><td>309.7 ms</td><td><strong>-24%</strong></td></tr>
-        <tr><td>feedback_fixed</td><td>275.3 ms</td><td>231.3 ms</td><td><strong>-16%</strong></td></tr>
-        <tr><td>convnet</td><td>1298.0 ms</td><td>1298.2 ms</td><td>0%</td></tr>
+        <tr><td>mlp, PyTorch at its fastest</td><td>3.80 ms</td><td>3.79 ms</td><td>0%</td></tr>
+        <tr><td>transformer, PyTorch at its fastest</td><td>42.91 ms</td><td>43.00 ms</td><td>0%</td></tr>
+        <tr><td>mlp, PyTorch as usually written</td><td>5.24 ms</td><td>3.79 ms</td><td><strong>-28%</strong></td></tr>
+        <tr><td>loop_depth, loop depth set per step</td><td>1.08 ms</td><td>754.4 &micro;s</td><td><strong>-30%</strong></td></tr>
+        <tr><td>cifar_light_streaming, streaming loader</td><td>973.5 &micro;s</td><td>461.8 &micro;s</td><td><strong>-53%</strong></td></tr>
       </tbody>
     </table>
     <p class="bench-note">
-      RTX 5060 Ti, GPU at 3090 MHz. v0.3.0 vs PyTorch 2.10.0. The convnet tie proves both
-      frameworks dispatch identical CUDA kernels. The speed gap is pure framework overhead.
+      RTX 5060 Ti, locked clocks. flodl 0.10.0 vs PyTorch 2.10.0. Both run the same CUDA
+      kernels, so a GPU-bound model ties. "At its fastest" gives PyTorch <code>fused=True</code>
+      Adam and direct attention; flodl's defaults already are.
     </p>
   </div>
 
@@ -458,8 +460,8 @@ commands:
     </div>
     <div class="feature">
       <div class="feature-icon speed">&#9889;</div>
-      <h3>Up to 31% faster</h3>
-      <p>Same libtorch kernels, no Python interpreter tax. 8 wins of 10 on a locked-GPU interleaved benchmark vs PyTorch 2.10, zero regressions. The convnet tie proves it's framework overhead removed, not a kernel change.</p>
+      <h3>PyTorch's best speed, by default</h3>
+      <p>Same libtorch kernels. Parity with hand-tuned PyTorch on standard models, 23 to 28% ahead of PyTorch's default Adam, 15 to 30% on small-bodied loops, 53% on a streaming loader. Locked-GPU interleaved benchmark vs PyTorch 2.10.</p>
     </div>
     <div class="feature">
       <div class="feature-icon ddp">&#9672;</div>
