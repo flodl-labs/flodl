@@ -1,4 +1,5 @@
-//! `fdl cargo` engine: discover, size, and clear cargo's on-disk footprint.
+//! `fdl cargo` engine: discover, size, and clear cargo's on-disk footprint,
+//! and refresh the project's lockfiles ([`crate::cargo::update_locks`]).
 //!
 //! Two tiers, split along the reclaim-cost axis:
 //!
@@ -22,6 +23,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 /// Which of the two footprint tiers a root belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,6 +152,103 @@ pub fn workspace_root(start: &Path) -> PathBuf {
         }
     }
     best
+}
+
+/// The lockfiles `fdl cargo update` refreshes, as project-root-relative
+/// manifest paths with `/` separators (`Cargo.toml`,
+/// `benchmarks/Cargo.toml`), root first and the rest sorted.
+///
+/// A workspace resolves into one lock at its root, so the root manifest
+/// is always listed. A top-level directory is listed when it carries
+/// both a `Cargo.toml` and its own `Cargo.lock`: members never have a
+/// lock of their own, so that pair names exactly the crates that resolve
+/// apart from the workspace (the `exclude` list, once built).
+pub fn lock_manifests(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if root.join("Cargo.toml").is_file() {
+        out.push("Cargo.toml".to_string());
+    }
+    let mut nested = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.join("Cargo.toml").is_file() || !dir.join("Cargo.lock").is_file() {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str() {
+                nested.push(format!("{name}/Cargo.toml"));
+            }
+        }
+    }
+    nested.sort();
+    out.extend(nested);
+    out
+}
+
+/// The compose service whose toolchain builds the project, by the
+/// convention `fdl init` scaffolds and this repo follows.
+const BUILD_SERVICE: &str = "dev";
+
+/// `cargo update` on every lockfile [`lock_manifests`] finds.
+///
+/// A project with a `dev` compose service resolves in that container,
+/// with the toolchain its builds use; otherwise the host's cargo does
+/// it. Every lock is attempted, and one failure fails the command.
+pub fn update_locks(root: &Path, dry_run: bool) -> ExitCode {
+    let manifests = lock_manifests(root);
+    if manifests.is_empty() {
+        crate::cli_error!("no Cargo.toml at {}", root.display());
+        return ExitCode::FAILURE;
+    }
+    let flag = if dry_run { " --dry-run" } else { "" };
+
+    if crate::run::compose_has_service(BUILD_SERVICE, root) {
+        let mut script = String::from("rc=0");
+        for manifest in &manifests {
+            let heading = format!("== {}", lock_label(manifest));
+            script.push_str(&format!(
+                "; echo {}; cargo update --manifest-path {}{flag} || rc=1",
+                crate::util::shell::posix_quote(&heading),
+                crate::util::shell::posix_quote(manifest),
+            ));
+        }
+        script.push_str("; exit $rc");
+        return crate::run::exec_script(&script, None, &[], Some(BUILD_SERVICE), root);
+    }
+
+    if !crate::util::system::has_command("cargo") {
+        crate::cli_error!("`fdl cargo update` needs cargo");
+        eprintln!("  found neither a `{BUILD_SERVICE}` docker compose service nor cargo on PATH;");
+        eprintln!("  install a toolchain (https://rustup.rs) or run `fdl setup`.");
+        return ExitCode::FAILURE;
+    }
+    let mut failed = false;
+    for manifest in &manifests {
+        println!("== {}", lock_label(manifest));
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.args(["update", "--manifest-path", manifest.as_str()]);
+        if dry_run {
+            cmd.arg("--dry-run");
+        }
+        match cmd.current_dir(root).status() {
+            Ok(s) if s.success() => {}
+            Ok(_) => failed = true,
+            Err(e) => {
+                crate::cli_error!("cannot run cargo: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `benchmarks/Cargo.toml` -> `benchmarks/Cargo.lock`.
+fn lock_label(manifest: &str) -> String {
+    format!("{}lock", manifest.trim_end_matches("toml"))
 }
 
 /// Recursive disk usage of one root.
@@ -599,5 +698,28 @@ mod tests {
         assert_eq!(format_bytes(1024), "1.0 KiB");
         assert_eq!(format_bytes(986 * 1024 * 1024), "986.0 MiB");
         assert_eq!(format_bytes(79 * 1024 * 1024 * 1024), "79.0 GiB");
+    }
+
+    #[test]
+    fn lock_manifests_lists_the_root_and_crates_with_their_own_lock() {
+        let tmp = TempDir::new();
+        let root = tmp.path();
+        touch(root, "Cargo.toml", "[workspace]\n");
+        touch(root, "member/Cargo.toml", "");
+        touch(root, "zeta/Cargo.toml", "");
+        touch(root, "zeta/Cargo.lock", "");
+        touch(root, "alpha/Cargo.toml", "");
+        touch(root, "alpha/Cargo.lock", "");
+        touch(root, "stray/Cargo.lock", "");
+        assert_eq!(
+            lock_manifests(root),
+            vec!["Cargo.toml", "alpha/Cargo.toml", "zeta/Cargo.toml"]
+        );
+    }
+
+    #[test]
+    fn lock_manifests_is_empty_without_any_manifest() {
+        let tmp = TempDir::new();
+        assert!(lock_manifests(tmp.path()).is_empty());
     }
 }

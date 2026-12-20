@@ -639,6 +639,15 @@ pub struct CargoCacheArgs {
     pub json: bool,
 }
 
+/// Refresh every lockfile in the project: the workspace's and each
+/// top-level crate that keeps its own (`cargo update` on each).
+#[derive(crate::FdlArgs, Debug)]
+pub struct CargoUpdateArgs {
+    /// Show what would move without writing any lockfile.
+    #[option]
+    pub dry_run: bool,
+}
+
 /// Install AI coding assistant skills.
 #[derive(crate::FdlArgs, Debug)]
 pub struct SkillInstallArgs {
@@ -750,7 +759,7 @@ pub fn registry() -> &'static [BuiltinSpec] {
         },
         BuiltinSpec {
             path: &["cargo"],
-            description: Some("Report / reclaim cargo's on-disk footprint"),
+            description: Some("Cargo housekeeping: disk footprint and lockfiles"),
             schema_fn: Some(CargoArgs::schema),
         },
         BuiltinSpec {
@@ -762,6 +771,11 @@ pub fn registry() -> &'static [BuiltinSpec] {
             path: &["cargo", "cache"],
             description: Some("Registry-cache tier (reclaim = re-download)"),
             schema_fn: Some(CargoCacheArgs::schema),
+        },
+        BuiltinSpec {
+            path: &["cargo", "update"],
+            description: Some("Refresh every lockfile in the project"),
+            schema_fn: Some(CargoUpdateArgs::schema),
         },
         BuiltinSpec {
             path: &["init"],

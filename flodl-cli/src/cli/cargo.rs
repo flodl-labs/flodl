@@ -1,4 +1,5 @@
-//! `fdl cargo` subcommand surface: footprint report + per-tier `--clear`.
+//! `fdl cargo` subcommand surface: footprint report, per-tier `--clear`,
+//! and `update` for the project's lockfiles.
 //!
 //! Bare `fdl cargo` reports both tiers. Clearing always goes through a
 //! tier sub-command (`fdl cargo target --clear` / `fdl cargo cache
@@ -8,7 +9,7 @@
 
 use std::process::ExitCode;
 
-use builtins::{CargoArgs, CargoCacheArgs, CargoTargetArgs};
+use builtins::{CargoArgs, CargoCacheArgs, CargoTargetArgs, CargoUpdateArgs};
 use cargo::{ClearOutcome, DiskRoot, Tier, Usage, clear_contents, discover, format_bytes, usage};
 use context::Context;
 use flodl_cli::cli_error;
@@ -30,6 +31,10 @@ pub(crate) fn dispatch_cargo(args: &[String]) -> ExitCode {
         Some("cache") => {
             let cli: CargoCacheArgs = parse_sub("fdl cargo cache", &args[2..]);
             run_tier(Tier::Cache, cli.clear, cli.json)
+        }
+        Some("update") => {
+            let cli: CargoUpdateArgs = parse_sub("fdl cargo update", &args[2..]);
+            run_update(cli.dry_run)
         }
         Some("--help") | Some("-h") => {
             print_cargo_usage();
@@ -59,6 +64,17 @@ fn resolve_project_root() -> Result<std::path::PathBuf, ExitCode> {
         return Err(ExitCode::FAILURE);
     }
     Ok(cargo::workspace_root(&ctx.root))
+}
+
+// ---------------------------------------------------------------------------
+// update (every lockfile in the project)
+// ---------------------------------------------------------------------------
+
+fn run_update(dry_run: bool) -> ExitCode {
+    match resolve_project_root() {
+        Ok(root) => cargo::update_locks(&root, dry_run),
+        Err(code) => code,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -330,11 +346,12 @@ fn esc(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn print_cargo_usage() {
-    println!("fdl cargo -- report / reclaim cargo's on-disk footprint");
+    println!("fdl cargo -- cargo housekeeping: disk footprint and lockfiles");
     println!();
     println!("USAGE:");
     println!("    fdl cargo [--json]             # both tiers, sizes only (always safe)");
     println!("    fdl cargo <tier> [--clear]     # one tier; --clear reclaims it");
+    println!("    fdl cargo update [--dry-run]   # refresh every lockfile");
     println!();
     println!("TIERS:");
     println!("    target             Compiled artifacts: target/, .target*, excluded");
@@ -342,13 +359,19 @@ fn print_cargo_usage() {
     println!("    cache              Registry caches: .cargo-cache*, .cargo-git*.");
     println!("                       Reclaim = re-download, needs network.");
     println!();
+    println!("UPDATE:");
+    println!("    update             `cargo update` on the workspace lock and on every");
+    println!("                       top-level crate that keeps its own Cargo.lock.");
+    println!();
     println!("OPTIONS:");
     println!("    --clear            Delete the tier's contents (directories are kept:");
     println!("                       several are docker bind-mount sources)");
+    println!("    --dry-run          With update: show what would move, write nothing");
     println!("    --json             Machine-readable output");
     println!();
     println!("EXAMPLES:");
     println!("    fdl cargo                      # what is all this disk going to?");
     println!("    fdl cargo target --clear       # reclaim build artifacts (offline-safe)");
     println!("    fdl cargo cache --clear        # reclaim registry caches");
+    println!("    fdl cargo update               # bring every lockfile up to date");
 }
